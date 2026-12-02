@@ -89,6 +89,8 @@ protected:
 
 	inline int _ReadGenoData(int *Base);
 	inline C_UInt8 _ReadGenoData(C_UInt8 *Base);
+	/// whether to use INTEGER instead of RAW for the current variant
+	inline bool IsIntType();
 
 public:
 	ssize_t SampNum;  ///< the number of selected samples
@@ -117,7 +119,8 @@ public:
 class COREARRAY_DLL_LOCAL CApply_Variant_Dosage: public CApply_Variant_Geno
 {
 protected:
-	SEXP VarDosage;        ///< dosage R object
+	SEXP VarIntDosage;     ///< dosage R integer object
+	SEXP VarRawDosage;     ///< dosage R RAW object
 	VEC_AUTO_PTR ExtPtr2;  ///< a pointer to the additional buffer for dosages
 	bool IsAlt;            ///< if true, ReadData() returns the dosage of alternative alleles
 	bool IsAlt2;           ///< if IsAlt=true && IsAlt2==true, ReadData() returns

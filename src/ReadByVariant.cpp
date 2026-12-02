@@ -308,21 +308,22 @@ void CApply_Variant_Geno::ReadData(SEXP val)
 	}
 }
 
-SEXP CApply_Variant_Geno::NeedRData(int &nProtected)
+bool CApply_Variant_Geno::IsIntType()
 {
-	bool int_type;
 	if (UseRaw == NA_INTEGER)
 	{
+		// RAW is not sufficient if more than 4 2-bit sub-entries are used
 		C_UInt8 NumIndexRaw;
 		C_Int64 Index;
 		GenoIndex->GetInfo(Position, Index, NumIndexRaw);
-		int_type = (NumIndexRaw > 4);
-	} else if (UseRaw == FALSE)
-		int_type = true;
-	else
-		int_type = false;
+		return (NumIndexRaw > 4);
+	} else
+		return (UseRaw == FALSE);
+}
 
-	if (int_type)
+SEXP CApply_Variant_Geno::NeedRData(int &nProtected)
+{
+	if (IsIntType())
 	{
 		if (VarIntGeno == NULL)
 		{
@@ -381,7 +382,7 @@ CApply_Variant_Dosage::CApply_Variant_Dosage(CFileInfo &File, int use_raw,
 	fVarType = ctDosage;
 	IsAlt = alt; IsAlt2 = alt2;
 	ExtPtr2.reset(sizeof(int)*CellCount);
-	VarDosage = NULL;
+	VarIntDosage = VarRawDosage = NULL;
 }
 
 void CApply_Variant_Dosage::ReadData(SEXP val)
@@ -414,13 +415,22 @@ void CApply_Variant_Dosage::ReadData(SEXP val)
 
 SEXP CApply_Variant_Dosage::NeedRData(int &nProtected)
 {
-	if (VarDosage == NULL)
+	if (IsIntType())
 	{
-		VarDosage = UseRaw ? NEW_RAW(SampNum) : NEW_INTEGER(SampNum);
-		PROTECT(VarDosage);
-		nProtected ++;
+		if (VarIntDosage == NULL)
+		{
+			VarIntDosage = PROTECT(NEW_INTEGER(SampNum));
+			nProtected ++;
+		}
+		return VarIntDosage;
+	} else {
+		if (VarRawDosage == NULL)
+		{
+			VarRawDosage = PROTECT(NEW_RAW(SampNum));
+			nProtected ++;
+		}
+		return VarRawDosage;
 	}
-	return VarDosage;
 }
 
 void CApply_Variant_Dosage::ReadDosage(int *Base)
@@ -508,7 +518,6 @@ void CApply_Variant_Dosage::ReadDosage(C_UInt8 *Base)
 		vec_i8_cnt_dosage2((int8_t *)p, (int8_t *)Base, SampNum, 0,
 			missing, (C_Int8)NA_RAW);
 	} else {
-		const C_UInt8 *p = (const C_UInt8 *)ExtPtr.get();
 		for (int n=SampNum; n > 0; n--)
 		{
 			C_UInt8 cnt = 0;

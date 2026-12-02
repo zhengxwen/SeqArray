@@ -1,4 +1,18 @@
-CHANGES IN VERSION 1.53.6
+CHANGES IN VERSION 1.55.1
+-------------------------
+
+BUG FIXES
+
+    o `seqGetData(, "$dosage", .useraw=TRUE or NA)`, `seqApply()` and
+      `seqBlockApply()` returned incorrect dosages for non-diploid genotypes
+      (e.g., haploid or triploid)
+
+    o `seqApply(, "$dosage", .useraw=NA)`, also "$dosage_alt" and
+      "$dosage_alt2", always used RAW, and returned incorrect dosages for a
+      variant with more than 255 alleles (e.g., an allele index of 256)
+
+
+CHANGES IN VERSION 1.54.0
 -------------------------
 
 NEW FEATURES
