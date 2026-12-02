@@ -267,7 +267,8 @@ seqExport <- function(gdsfile, out.fn, info.var=NULL, fmt.var=NULL,
             {
                 s <- setdiff(info.var, lst.info)
                 if (length(s) > 0L)
-                    warning("No INFO variable: ", paste(s, collapse=","))
+                    warning("No INFO variable: ", paste(s, collapse=","),
+                        immediate.=TRUE)
                 lst.info <- intersect(lst.info, info.var)
             }
             for (nm2 in lst.info)
@@ -290,7 +291,8 @@ seqExport <- function(gdsfile, out.fn, info.var=NULL, fmt.var=NULL,
                 {
                     s <- setdiff(fmt.var, lst.fmt)
                     if (length(s) > 0L)
-                        warning("No FORMAT variable: ", paste(s, collapse=","))
+                        warning("No FORMAT variable: ",
+                            paste(s, collapse=","), immediate.=TRUE)
                     lst.fmt <- intersect(lst.fmt, fmt.var)
                 }
             } else {
@@ -321,7 +323,8 @@ seqExport <- function(gdsfile, out.fn, info.var=NULL, fmt.var=NULL,
         {
             s <- setdiff(samp.var, lst)
             if (length(s) > 0L)
-                warning("No sample variable: ", paste(s, collapse=","))
+                warning("No sample variable: ", paste(s, collapse=","),
+                    immediate.=TRUE)
             lst <- intersect(lst, samp.var)
         }
         for (nm in lst)
