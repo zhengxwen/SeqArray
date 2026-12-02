@@ -43,8 +43,8 @@ associated with these variables.
 \code{"$chromosome"} returns chromosome codes in an object of
 \code{S4Vectors::Rle}.
 
-\code{"$dosage"} is also allowed for the dosages of reference allele (integer:
-0, 1, 2 and NA for diploid genotypes).
+\code{"$dosage"} returns a RAW/INTEGER matrix for the dosages of reference
+allele (0, 1, 2 and NA for diploid genotypes).
 
 \code{"$dosage_alt"} returns a RAW/INTEGER matrix for the dosages of alternative
 allele without distinguishing different alternative alleles.

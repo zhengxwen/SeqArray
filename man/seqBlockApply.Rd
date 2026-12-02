@@ -36,7 +36,8 @@ seqBlockApply(gdsfile, var.name, FUN, margin=c("by.variant"),
         \code{\link{seqParallel}} for more details.}
     \item{.useraw}{\code{TRUE}, force to use RAW instead of INTEGER for
         genotypes and dosages; \code{FALSE}, use INTEGER; \code{NA}, use RAW
-        instead of INTEGER if possible; for genotypes, 0xFF is missing value
+        instead of INTEGER if possible, which is determined for each block,
+        so the data type may differ between blocks; 0xFF is missing value
         if RAW is used}
     \item{.padNA}{\code{TRUE}, pad a variable-length vector with NA if the
         number of data points for each variant is not greater than 1}
