@@ -284,7 +284,7 @@ COREARRAY_DLL_EXPORT SEXP SEQ_SetSpaceSample2(SEXP gdsfile, SEXP samp_sel,
 					}
 				} else {
 					Rbyte *base = RAW(samp_sel);
-					for (int i=0; i < Count; i++)
+					for (int i=0; i < Count; i++, pArray++)
 					{
 						if (*pArray)
 							*pArray = ((*base++) != 0);

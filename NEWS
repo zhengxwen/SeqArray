@@ -11,6 +11,9 @@ BUG FIXES
       "$dosage_alt2", always used RAW, and returned incorrect dosages for a
       variant with more than 255 alleles (e.g., an allele index of 256)
 
+    o `seqSetFilter(, sample.sel=, action="intersect")` selected incorrect
+      samples when `sample.sel` is a RAW vector
+
 
 CHANGES IN VERSION 1.54.0
 -------------------------
