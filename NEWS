@@ -20,6 +20,10 @@ BUG FIXES
       with the number of variants instead of the sum of the lengths in the
       index "@" node
 
+    o `seqGetData()` and `seqBlockApply()` crashed when reading a
+      variable-length INFO field stored as a two-dimensional array
+
+
 CHANGES IN VERSION 1.54.0
 -------------------------
 

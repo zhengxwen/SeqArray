@@ -982,6 +982,7 @@ static SEXP get_info(CFileInfo &File, TVarMap &Var, void *param)
 		{
 			GDS_Array_GetDim(Var.Obj, dimcnt, 2);
 			dimcnt[0] = var_count;
+			ss[1] = NeedArrayTRUEs(dimcnt[1]);
 		}
 		SEXP val = PROTECT(GDS_R_Array_Read(Var.Obj, dimst, dimcnt, ss, UseMode));
 		if (Var.IsBit1)
