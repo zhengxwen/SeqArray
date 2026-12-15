@@ -15,6 +15,11 @@ BUG FIXES
       samples when `sample.sel` is a RAW vector
 
 
+    o `seqCheck()` reported "Invalid dimension" for every variable-length
+      INFO field (e.g., Number=A, R or .), since the data length was compared
+      with the number of variants instead of the sum of the lengths in the
+      index "@" node
+
 CHANGES IN VERSION 1.54.0
 -------------------------
 

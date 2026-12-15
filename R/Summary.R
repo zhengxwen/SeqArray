@@ -905,11 +905,11 @@ seqSystem <- function()
             {
                 if (length(dp$dim) == 1L)
                 {
-                    if (dp$dim[1L] != cnt)
+                    if (dp$dim[1L] != L)
                         err <- "Invalid dimension (vector)."
                 } else if (length(dp$dim) == 2L)
                 {
-                    if (dp$dim[2L] != cnt)
+                    if (dp$dim[2L] != L)
                         err <- "Invalid dimension (matrix)."
                 } else
                     err <- "Invalid dimension."
