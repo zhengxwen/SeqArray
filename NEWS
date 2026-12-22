@@ -1,6 +1,12 @@
 CHANGES IN VERSION 1.55.1
 -------------------------
 
+NEW FEATURES
+
+    o new function `seqGEN2GDS()` to convert Oxford GEN files (.gen or
+      .gen.gz, e.g., IMPUTE2 output) to a SeqArray GDS file with genotype
+      calls, dosages (DS) and genotype probabilities (GP)
+
 UTILITIES
 
     o `seqExport()` copies the variables without decompressing and

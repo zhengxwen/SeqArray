@@ -1807,6 +1807,7 @@ COREARRAY_DLL_EXPORT void R_init_SeqArray(DllInfo *info)
 	extern SEXP SEQ_VCF_NumLines(SEXP, SEXP, SEXP, SEXP, SEXP);
 	extern SEXP SEQ_VCF_Split(SEXP, SEXP, SEXP, SEXP);
 	extern SEXP SEQ_VCF_Parse(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
+	extern SEXP SEQ_GEN_Parse(SEXP, SEXP, SEXP);
 
 	// FC_ functions from Methods.cpp
 	extern SEXP FC_Missing_PerVariant(SEXP);
@@ -1911,7 +1912,7 @@ COREARRAY_DLL_EXPORT void R_init_SeqArray(DllInfo *info)
 		CALL(SEQ_ToVCF, 1),                 CALL(SEQ_ToVCF_Di_WrtFmt, 1),
 		CALL(SEQ_ToVCF_Haploid, 1),         CALL(SEQ_ToVCF_NoGeno, 1),
 		CALL(SEQ_VCF_NumLines, 5),          CALL(SEQ_VCF_Split, 4),
-		CALL(SEQ_VCF_Parse, 6),
+		CALL(SEQ_VCF_Parse, 6),             CALL(SEQ_GEN_Parse, 3),
 		CALL(SEQ_SecToTime, 1),
 
 		CALL(SEQ_Progress, 2),              CALL(SEQ_ProgressAdd, 2),

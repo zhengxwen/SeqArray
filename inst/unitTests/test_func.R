@@ -535,3 +535,38 @@ test.apply_ref_alt_numallele <- function()
 }
 
 
+test.gen2gds <- function()
+{
+	# 3 samples, the 2nd sample is missing at the 1st variant
+	gen <- c(
+		"--- rs1 100 A G 0.95 0.05 0 0 0 0 0.1 0.2 0.7",
+		"snp2 rs2 200 C T 0 0.02 0.98 0.3 0.6 0.1 0.9 0.1 0")
+	gen.fn <- tempfile(fileext=".gen.gz")
+	con <- gzfile(gen.fn, "w"); writeLines(gen, con); close(con)
+	samp.fn <- tempfile(fileext=".sample")
+	writeLines(c("ID_1 ID_2 missing sex", "0 0 0 D", "s1 s1 0 1", "s2 s2 0 2",
+		"s3 s3 0 1"), samp.fn)
+	gds.fn <- tempfile(fileext=".gds")
+	on.exit(unlink(c(gen.fn, samp.fn, gds.fn)))
+
+	seqGEN2GDS(gen.fn, samp.fn, gds.fn, chr.code=22, verbose=FALSE)
+	f <- seqOpen(gds.fn)
+	on.exit(seqClose(f), add=TRUE)
+
+	checkEquals(seqGetData(f, "sample.id"), c("s1", "s2", "s3"), "GEN: sample.id")
+	checkEquals(seqGetData(f, "chromosome"), c("22", "22"), "GEN: chromosome")
+	checkEquals(seqGetData(f, "allele"), c("A,G", "C,T"), "GEN: allele")
+	checkEquals(seqGetData(f, "annotation/info/SNPID"), c("---", "snp2"),
+		"GEN: SNP ID")
+	g <- seqGetData(f, "$dosage_alt")
+	checkEquals(as.vector(g), c(0L, NA, NA, 2L, NA, 0L), "GEN: GT")
+	ds <- seqGetData(f, "annotation/format/DS")
+	checkEquals(as.vector(ds), c(0.05, NaN, 1.6, 1.98, 0.8, 0.1),
+		"GEN: DS", tolerance=1e-4)
+	gp <- seqGetData(f, "annotation/format/GP")
+	checkEquals(gp$length, c(3L, 3L), "GEN: GP length")
+	checkEquals(as.vector(gp$data[, 1:3]), c(0.95, NaN, 0.1, 0.05, NaN, 0.2,
+		0, NaN, 0.7), "GEN: GP", tolerance=1e-4)
+
+	invisible()
+}

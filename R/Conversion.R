@@ -1289,6 +1289,294 @@ seqBED2GDS <- function(bed.fn, fam.fn, bim.fn, out.gdsfn,
 
 
 #######################################################################
+# Convert Oxford GEN files to a SeqArray GDS file
+#
+
+# the number of columns in the first line of a GEN file
+.gen_num_column <- function(gen.fn)
+{
+    f <- .open_text(gen.fn)
+    on.exit(.close_conn(f))
+    s <- trimws(readLines(f$con, n=1L))
+    if (length(s)==0L || s=="") 0L else length(strsplit(s, "[ \t]+")[[1L]])
+}
+
+# read the sample file of Oxford GEN format
+.gen_read_sample <- function(sample.fn)
+{
+    f <- .open_text(sample.fn, TRUE)
+    on.exit(.close_conn(f))
+    tab <- read.table(f$con, header=TRUE, comment.char="", check.names=FALSE,
+        colClasses="character", stringsAsFactors=FALSE)
+    # the second line of variable types (e.g., "0 0 0 D") since SNPTEST v2
+    if (nrow(tab) > 0L && all(tab[1L, seq_len(min(3L, ncol(tab)))] == "0"))
+        tab <- tab[-1L, , drop=FALSE]
+    rownames(tab) <- NULL
+    # sample IDs in ID_2 (or ID_1 if no ID_2)
+    i <- if (ncol(tab) >= 2L && toupper(names(tab)[2L])=="ID_2") 2L else 1L
+    sample.id <- tab[[i]]
+    if (anyDuplicated(sample.id))
+    {
+        if (i == 2L)
+            sample.id <- paste(tab[[1L]], tab[[2L]], sep="-")
+        if (anyDuplicated(sample.id))
+            stop("Sample IDs in the sample file are not unique!")
+    }
+    annot <- tab[-i]
+    for (j in seq_along(annot))
+        annot[[j]] <- type.convert(annot[[j]], as.is=TRUE)
+    list(sample.id=sample.id, annot=annot)
+}
+
+seqGEN2GDS <- function(gen.fn, sample.fn, out.fn, chr.code=NULL,
+    import=c("GT", "DS", "GP"), call.threshold=0.9, storage.option="LZMA_RA",
+    optimize=TRUE, digest=TRUE, verbose=TRUE)
+{
+    # check
+    stopifnot(is.character(gen.fn), length(gen.fn) > 0L, !anyNA(gen.fn))
+    stopifnot(is.null(sample.fn) || (is.character(sample.fn) &&
+        length(sample.fn)==1L && !is.na(sample.fn)))
+    stopifnot(is.character(out.fn), length(out.fn)==1L)
+    if (is.null(chr.code))
+    {
+        chr.code <- rep(NA_character_, length(gen.fn))
+    } else {
+        stopifnot(is.character(chr.code) | is.numeric(chr.code))
+        if (length(chr.code) != length(gen.fn))
+            stop("'chr.code' should have the same length as 'gen.fn'.")
+        chr.code <- as.character(chr.code)
+    }
+    import <- match.arg(import, several.ok=TRUE)
+    if ("GT" %in% import)
+    {
+        stopifnot(is.numeric(call.threshold), length(call.threshold)==1L)
+        if (!isTRUE(call.threshold > 0 && call.threshold <= 1))
+            stop("'call.threshold' should be in (0, 1].")
+    }
+    if (is.character(storage.option))
+    {
+        storage.option <- seqStorageOption(storage.option)
+        storage.option$mode <- c(
+            `annotation/format/DS`="packedreal16:offset=0,scale=0.0001",
+            `annotation/format/GP`="packedreal16:offset=0,scale=0.0001")
+    }
+    stopifnot(inherits(storage.option, "SeqGDSStorageClass"))
+    stopifnot(is.logical(optimize), length(optimize)==1L)
+    stopifnot(is.logical(digest) | is.character(digest), length(digest)==1L)
+    stopifnot(is.logical(verbose), length(verbose)==1L)
+    show_timeheader <- !isTRUE(attr(verbose, "header_no_time"))
+
+    if (verbose)
+    {
+        if (show_timeheader) .cat("##< ", .tm())
+        cat("Oxford GEN to SeqArray GDS:\n")
+    }
+
+    # sample IDs
+    num_col <- .gen_num_column(gen.fn[1L])
+    if (!is.null(sample.fn))
+    {
+        if (verbose)
+            cat("    sample file: ", sQuote(sample.fn), "\n", sep="")
+        s <- .gen_read_sample(sample.fn)
+        sample.id <- s$sample.id
+        samp_annot <- s$annot
+    } else {
+        # 5 or 6 leading columns, 3 probabilities for each sample
+        if ((num_col - 5L) %% 3L == 0L)
+            nlead <- 5L
+        else if ((num_col - 6L) %% 3L == 0L)
+            nlead <- 6L
+        else
+            nlead <- 7L
+        if (num_col < 8L || nlead > 6L)
+        {
+            stop(sprintf("%s has %d column(s) in the first line, %s",
+                sQuote(basename(gen.fn[1L])), num_col,
+                "unable to determine the number of samples."))
+        }
+        sample.id <- seq_len((num_col - nlead) %/% 3L)
+        samp_annot <- NULL
+    }
+    nSamp <- length(sample.id)
+    if (nSamp <= 0L) stop("No sample.")
+    if (verbose)
+    {
+        cat("        ", .pretty(nSamp), " sample", .plural(nSamp), "\n", sep="")
+        cat("    import: ", paste(import, collapse=", "), sep="")
+        if ("GT" %in% import)
+            cat(" (call threshold: ", call.threshold, ")", sep="")
+        cat("\n    output: ", sQuote(out.fn), "\n", sep="")
+    }
+
+    # create GDS file
+    gfile <- createfn.gds(out.fn)
+    on.exit({ if (!is.null(gfile)) closefn.gds(gfile) })
+
+    put.attr.gdsn(gfile$root, "FileFormat", "SEQ_ARRAY")
+    put.attr.gdsn(gfile$root, "FileVersion", "v1.0")
+    n <- addfolder.gdsn(gfile, "description")
+    put.attr.gdsn(n, "source.format", "Oxford GEN Format")
+
+    .AddVar(storage.option, gfile, "sample.id", sample.id, closezip=TRUE)
+    .AddVar(storage.option, gfile, "variant.id", storage="int32")
+    .AddVar(storage.option, gfile, "chromosome", storage="string")
+    .AddVar(storage.option, gfile, "position", storage="int32")
+    .AddVar(storage.option, gfile, "allele", storage="string")
+
+    # genotypes
+    varGeno <- addfolder.gdsn(gfile, "genotype")
+    put.attr.gdsn(varGeno, "VariableName", "GT")
+    put.attr.gdsn(varGeno, "Description", "Genotype")
+    varPhase <- addfolder.gdsn(gfile, "phase")
+    if ("GT" %in% import)
+    {
+        .AddVar(storage.option, varGeno, "data", storage="bit2",
+            valdim=c(2L, nSamp, 0L))
+        .AddVar(storage.option, varGeno, "@data", storage="uint8",
+            visible=FALSE)
+        n <- .AddVar(storage.option, varGeno, "extra.index", storage="int32",
+            valdim=c(3L,0L), closezip=TRUE)
+        put.attr.gdsn(n, "R.colnames",
+            c("sample.index", "variant.index", "length"))
+        .AddVar(storage.option, varGeno, "extra", storage="int16",
+            closezip=TRUE)
+        .AddVar(storage.option, varPhase, "data", storage="bit1",
+            valdim=c(nSamp, 0L))
+        n <- .AddVar(storage.option, varPhase, "extra.index", storage="int32",
+            valdim=c(3L,0L), closezip=TRUE)
+        put.attr.gdsn(n, "R.colnames",
+            c("sample.index", "variant.index", "length"))
+        .AddVar(storage.option, varPhase, "extra", storage="bit1",
+            closezip=TRUE)
+    }
+
+    # annotation
+    varAnnot <- addfolder.gdsn(gfile, "annotation")
+    .AddVar(storage.option, varAnnot, "id", storage="string")
+    varQual <- .AddVar(storage.option, varAnnot, "qual", storage="float")
+    varFilter <- .AddVar(storage.option, varAnnot, "filter", storage="int32")
+    varInfo <- addfolder.gdsn(varAnnot, "info")
+    n <- .AddVar(storage.option, varInfo, "SNPID", storage="string")
+    put.attr.gdsn(n, "Number", "1")
+    put.attr.gdsn(n, "Type", "String")
+    put.attr.gdsn(n, "Description", "SNP ID in the GEN file")
+    varFormat <- addfolder.gdsn(varAnnot, "format")
+    if ("DS" %in% import)
+    {
+        n <- addfolder.gdsn(varFormat, "DS")
+        put.attr.gdsn(n, "Number", "1")
+        put.attr.gdsn(n, "Type", "Float")
+        put.attr.gdsn(n, "Description", "Estimated alternate allele dosage")
+        .AddVar(storage.option, n, "data", storage="float", valdim=c(nSamp, 0L))
+        .AddVar(storage.option, n, "@data", storage="int32", visible=FALSE)
+    }
+    if ("GP" %in% import)
+    {
+        n <- addfolder.gdsn(varFormat, "GP")
+        put.attr.gdsn(n, "Number", "G")
+        put.attr.gdsn(n, "Type", "Float")
+        put.attr.gdsn(n, "Description", "Genotype probabilities")
+        .AddVar(storage.option, n, "data", storage="float", valdim=c(nSamp, 0L))
+        .AddVar(storage.option, n, "@data", storage="int32", visible=FALSE)
+    }
+
+    # parse GEN files
+    param <- list(sample.num=nSamp, num.lead=5L, chr=NA_character_,
+        variant.start=1, threshold=as.double(call.threshold),
+        gt="GT" %in% import, ds="DS" %in% import, gp="GP" %in% import)
+    for (i in seq_along(gen.fn))
+    {
+        fn <- gen.fn[i]
+        if (verbose)
+        {
+            cat("    parsing ", sQuote(fn), sep="")
+            if (!is.na(chr.code[i])) cat(" (chromosome ", chr.code[i], ")", sep="")
+            cat(" ...\n")
+            flush.console()
+        }
+        if (i > 1L) num_col <- .gen_num_column(fn)
+        if (num_col > 0L)
+        {
+            nlead <- num_col - 3L*nSamp
+            if (!(nlead %in% 5:6))
+            {
+                stop(sprintf(
+                    "%s has %d column(s) in the first line, but should have %s",
+                    sQuote(basename(fn)), num_col,
+                    sprintf("5 or 6 leading columns + 3 x %d samples.", nSamp)))
+            }
+            param$num.lead <- nlead
+            param$chr <- chr.code[i]
+            f <- .open_text(fn)
+            cnt <- tryCatch(.Call(SEQ_GEN_Parse, f$con, gfile$root, param),
+                error=function(e) e)
+            .close_conn(f)
+            if (inherits(cnt, "error"))
+                stop(basename(fn), ", ", conditionMessage(cnt), call.=FALSE)
+        } else
+            cnt <- 0L
+        param$variant.start <- param$variant.start + cnt
+        if (verbose)
+        {
+            cat("        ", .pretty(cnt), " variant", .plural(cnt), "  ",
+                .tm(), "\n", sep="")
+        }
+    }
+    nVariant <- param$variant.start - 1
+
+    # qual and filter
+    .append_rep_gds(varQual, 100.0, nVariant)
+    .append_rep_gds(varFilter, as.raw(1L), nVariant)
+    put.attr.gdsn(varFilter, "R.class", "factor")
+    put.attr.gdsn(varFilter, "R.levels", c("PASS"))
+    put.attr.gdsn(varFilter, "Description", c("All filters passed"))
+
+    # sample annotation
+    n <- addfolder.gdsn(gfile, "sample.annotation")
+    for (nm in names(samp_annot))
+    {
+        .AddVar(storage.option, n, nm, samp_annot[[nm]], closezip=TRUE)
+    }
+
+    # finish writing
+    for (nm in c("variant.id", "chromosome", "position", "allele",
+        "genotype/data", "genotype/@data", "phase/data", "annotation/id",
+        "annotation/qual", "annotation/filter", "annotation/info/SNPID",
+        "annotation/format/DS/data", "annotation/format/DS/@data",
+        "annotation/format/GP/data", "annotation/format/GP/@data"))
+    {
+        n <- index.gdsn(gfile, nm, silent=TRUE)
+        if (!is.null(n)) readmode.gdsn(n)
+    }
+
+    # RLE-coded chromosome
+    .optim_chrom(gfile)
+    # create hash
+    .DigestFile(gfile, digest, verbose && !isFALSE(digest))
+
+    # close the GDS file
+    closefn.gds(gfile)
+    gfile <- NULL
+
+    # optimize access efficiency
+    if (verbose)
+        if (optimize) .cat("Done.  # ", .tm()) else cat("Done.\n")
+    if (optimize)
+    {
+        if (verbose)
+            cat("Optimize the access efficiency ...\n")
+        cleanup.gds(out.fn, verbose=verbose)
+    }
+    if (verbose && show_timeheader) .cat("##> ", .tm())
+
+    # output
+    invisible(normalizePath(out.fn))
+}
+
+
+
+#######################################################################
 # Convert a SeqArray GDS file to a PLINK BED file
 #
 
