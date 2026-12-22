@@ -23,6 +23,12 @@ BUG FIXES
     o `seqGetData()` and `seqBlockApply()` crashed when reading a
       variable-length INFO field stored as a two-dimensional array
 
+    o the error message of `seqVCF2GDS()` showed the text of the previous
+      column if a line has more or fewer columns than expected (e.g.,
+      "LINE: 7, COLUMN: 8, ." with "." from FILTER); it shows the first extra
+      column now if there are more columns, and the text of a column is
+      truncated to at most 64 bytes
+
 
 CHANGES IN VERSION 1.54.0
 -------------------------

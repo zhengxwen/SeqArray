@@ -244,6 +244,8 @@ inline static void GetText(int last_column)
 
 	VCF_ColumnNum = VCF_NextColumnNum;
 	VCF_LineNum = VCF_NextLineNum;
+	// no text of the previous column in an error message for this column
+	save_pBegin = save_pEnd = NULL;
 
 	Text_pEnd = Text_pBegin = &Text_Buffer[0];
 	int ch = -1;
@@ -293,10 +295,14 @@ inline static void GetText(int last_column)
 
 	if (ch == '\t')
 	{
-		if (last_column == TRUE)
-			throw ErrSeqArray("more columns than what expected.");
 		VCF_NextColumnNum ++;
 		VCF_Buffer_Ptr ++;
+		if (last_column == TRUE)
+		{
+			// read the first extra column to show it in the error message
+			GetText(NA_INTEGER);
+			throw ErrSeqArray("more columns than what expected.");
+		}
 	} else {
 		if (last_column == FALSE)
 			throw ErrSeqArray("fewer columns than what expected.");
@@ -340,7 +346,7 @@ inline static void GetText(int last_column)
 /// skip the current line
 inline static void SkipLine()
 {
-	VCF_ColumnNum = VCF_NextColumnNum;
+	VCF_ColumnNum = 0;  // no column in an error message
 	VCF_LineNum = VCF_NextLineNum;
 
 	int ch = -1;
@@ -404,15 +410,13 @@ inline static void SkipTextWithDot()
 // Text conversion
 // ===========================================================
 
-inline static string SHORT(const char *p, const char *end)
+inline static string SHORT(const char *p, const char *end, size_t max_len=32)
 {
-	string s(p, end);
-	if (s.size() > 32)
-	{
-		s.resize(32);
-		s.append(" ...");
-	}
-	return s;
+	if ((size_t)(end - p) <= max_len) return string(p, end);
+	// not to split a UTF-8 multibyte character
+	const char *e = p + max_len;
+	while ((e > p) && ((((unsigned char)*e) & 0xC0) == 0x80)) e--;
+	return string(p, e) + " ...";
 }
 
 
@@ -2164,7 +2168,12 @@ COREARRAY_DLL_EXPORT SEXP SEQ_VCF_Parse(SEXP vcf_fn, SEXP header,
 			snprintf(buf, sizeof(buf),
 				"%s\nFILE: %s\nLINE: %lld, COLUMN: %d, %s\n",
 				GDS_GetError(), fn, (long long int)VCF_LineNum, VCF_ColumnNum,
-				string(save_pBegin, save_pEnd).c_str());
+				SHORT(save_pBegin, save_pEnd, 64).c_str());
+		} else if (VCF_ColumnNum > 0)
+		{
+			// an empty column, or failed before the text of the column is saved
+			snprintf(buf, sizeof(buf), "%s\nFILE: %s\nLINE: %lld, COLUMN: %d\n",
+				GDS_GetError(), fn, (long long int)VCF_LineNum, VCF_ColumnNum);
 		} else {
 			snprintf(buf, sizeof(buf), "%s\nFILE: %s\nLINE: %lld\n",
 				GDS_GetError(), fn, (long long int)VCF_LineNum);
