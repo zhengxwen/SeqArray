@@ -29,6 +29,14 @@ seqExport <- function(gdsfile, out.fn, info.var=NULL, fmt.var=NULL,
 
     #######################################################################
 
+    # copy the node 'src' to 'folder' as it is, without decompressing and
+    #   recompressing the data, when no element is filtered out
+    cp.raw <- function(folder, src, name)
+    {
+        copyto.gdsn(folder, src, name)
+        index.gdsn(folder, name)
+    }
+
     cp <- function(folder, sel, name, name2=NULL, show=verbose)
     {
         if (is.null(name2)) name2 <- name
@@ -43,19 +51,25 @@ seqExport <- function(gdsfile, out.fn, info.var=NULL, fmt.var=NULL,
                 cat("    ", name2, "  ", sep="")
         }
         src <- index.gdsn(gdsfile, name2)
-        dst <- add.gdsn(folder, name, storage=src)
-        put.attr.gdsn(dst, val=src)
-        if (!is.null(sel))
+        if (is.null(sel) || all(sel))
         {
-            dm <- objdesp.gdsn(src)$dim
-            ss <- vector("list", length(dm))
-            ss[[length(dm)]] <- sel
-            for (i in seq_len(length(dm)-1L))
-                ss[[i]] <- rep(TRUE, dm[i])
-            sel <- ss
+            # no element is filtered out
+            dst <- cp.raw(folder, src, name)
+        } else {
+            dst <- add.gdsn(folder, name, storage=src)
+            put.attr.gdsn(dst, val=src)
+            if (!is.null(sel))
+            {
+                dm <- objdesp.gdsn(src)$dim
+                ss <- vector("list", length(dm))
+                ss[[length(dm)]] <- sel
+                for (i in seq_len(length(dm)-1L))
+                    ss[[i]] <- rep(TRUE, dm[i])
+                sel <- ss
+            }
+            assign.gdsn(dst, src, append=FALSE, seldim=sel)
+            readmode.gdsn(dst)
         }
-        assign.gdsn(dst, src, append=FALSE, seldim=sel)
-        readmode.gdsn(dst)
         .DigestCode(dst, digest, show)
     }
 
@@ -71,6 +85,16 @@ seqExport <- function(gdsfile, out.fn, info.var=NULL, fmt.var=NULL,
             idx <- index.gdsn(gdsfile, "genotype/@data")
         num <- read.gdsn(idx)
         stopifnot(length(num) == length(var.sel))
+
+        if (all(samp.sel) && all(var.sel))
+        {
+            # no sample or variant is filtered out
+            .DigestCode(cp.raw(folder, dat1, "data"), digest, show)
+            if (!is.null(dat2))
+                .DigestCode(cp.raw(folder, dat2, "~data"), digest, show)
+            .DigestCode(cp.raw(folder, idx, "@data"), digest, FALSE)
+            return(invisible())
+        }
 
         dst1 <- add.gdsn(folder, "data", storage=dat1)
         put.attr.gdsn(dst1, val=dat1)
@@ -112,6 +136,15 @@ seqExport <- function(gdsfile, out.fn, info.var=NULL, fmt.var=NULL,
         dat1 <- index.gdsn(gdsfile, "phase/data")
         dat2 <- index.gdsn(gdsfile, "phase/~data", silent=TRUE)
 
+        if (all(samp.sel) && all(var.sel))
+        {
+            # no sample or variant is filtered out
+            .DigestCode(cp.raw(folder, dat1, "data"), digest, show)
+            if (!is.null(dat2))
+                .DigestCode(cp.raw(folder, dat2, "~data"), digest, show)
+            return(invisible())
+        }
+
         dst1 <- add.gdsn(folder, "data", storage=dat1)
         put.attr.gdsn(dst1, val=dat1)
         if (!is.null(dat2))
@@ -152,6 +185,18 @@ seqExport <- function(gdsfile, out.fn, info.var=NULL, fmt.var=NULL,
                 folder <- addfolder.gdsn(folder, ss[1L])
             else
                 folder <- index.gdsn(folder, ss[1L])
+        }
+
+        if (all(sel))
+        {
+            # no variant is filtered out
+            .DigestCode(cp.raw(folder, src, name), digest, show)
+            if (!is.null(idx))
+            {
+                .DigestCode(cp.raw(folder, idx, paste("@", name, sep="")),
+                    digest, FALSE)
+            }
+            return(invisible())
         }
 
         dst <- add.gdsn(folder, name, storage=src)

@@ -4,7 +4,7 @@ Title: Data management of large-scale whole-genome sequence variant calls
         using GDS files
 Version: 1.55.1
 Date: 2026-12-01
-Depends: R (>= 3.5.0), gdsfmt (>= 1.31.1)
+Depends: R (>= 3.5.0), gdsfmt (>= 1.50.2)
 Imports: methods, parallel, digest, S4Vectors, IRanges, GenomicRanges,
         Seqinfo, Biostrings
 LinkingTo: gdsfmt

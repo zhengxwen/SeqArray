@@ -1,6 +1,12 @@
 CHANGES IN VERSION 1.55.1
 -------------------------
 
+UTILITIES
+
+    o `seqExport()` copies the variables without decompressing and
+      recompressing them when no sample or variant is filtered out, which is
+      much faster (requires gdsfmt >= v1.50.2)
+
 BUG FIXES
 
     o `seqGetData(, "$dosage", .useraw=TRUE or NA)`, `seqApply()` and
