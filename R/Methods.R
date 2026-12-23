@@ -55,11 +55,11 @@ seqOpen <- function(gds.fn, readonly=TRUE, allow.duplicate=FALSE)
     {
         # it does not throw any warning or error if FileVersion does not exist,
         # but it is encouraged to add this attribute
-        if (!identical(version, "v1.0"))
+        if (!isTRUE(version %in% c("v1.0", "v1.1")))
         {
             closefn.gds(ans)
             stop(sprintf(
-                "Invalid FileVersion '%s' (should be v1.0).",
+                "Invalid FileVersion '%s' (should be v1.0 or v1.1).",
                 as.character(version)))
         }
     }

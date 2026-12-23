@@ -590,13 +590,29 @@ seqVCF_SampID <- function(vcf.fn)
 # Convert a VCF file to a GDS file
 #
 
+# the storage option for the format v1.1: use run-length encoding to store
+#   variant.id, chromosome and phase/data
+.storage_v1_1 <- function(storage.option)
+{
+    v <- c(variant.id="rle.int32", chromosome="rle.string",
+        `phase/data`="rle.uint8")
+    # the storage mode specified by the user has a higher priority
+    v <- v[setdiff(names(v), names(storage.option$mode))]
+    storage.option$mode <- c(storage.option$mode, v)
+    # no need to compress variant.id and chromosome, but phase/data could be
+    #   large if phased and unphased genotypes are mixed
+    v <- setdiff(names(v), c("phase/data", names(storage.option)))
+    for (nm in v) storage.option[[nm]] <- ""
+    storage.option
+}
+
 seqVCF2GDS <- function(vcf.fn, out.fn, header=NULL,
     storage.option="LZMA_RA", info.import=NULL, fmt.import=NULL,
     genotype.var.name="GT", ploidy=NA_integer_, ignore.chr.prefix="chr",
-    scenario=c("general", "imputation"), reference=NULL, start=1L, count=-1L,
-    variant_count=NA_integer_, split=c("variant", "block"), optimize=TRUE,
-    raise.error=TRUE, digest=TRUE, use_Rsamtools=NA, parallel=FALSE,
-    verbose=TRUE)
+    scenario=c("general", "imputation"), version=c("1.0", "1.1"),
+    reference=NULL, start=1L, count=-1L, variant_count=NA_integer_,
+    split=c("variant", "block"), optimize=TRUE, raise.error=TRUE, digest=TRUE,
+    use_Rsamtools=NA, parallel=FALSE, verbose=TRUE)
 {
     # check
     if (!inherits(vcf.fn, "connection"))
@@ -605,6 +621,7 @@ seqVCF2GDS <- function(vcf.fn, out.fn, header=NULL,
     stopifnot(is.null(header) | inherits(header, "SeqVCFHeaderClass"))
 
     scenario <- match.arg(scenario)
+    version <- match.arg(version)
     split_given <- !missing(split)   # whether 'split' is specified by the user
     split <- match.arg(split)
     storage.tmp <- storage.option
@@ -621,6 +638,7 @@ seqVCF2GDS <- function(vcf.fn, out.fn, header=NULL,
     }
 
     stopifnot(inherits(storage.option, "SeqGDSStorageClass"))
+    if (version == "1.1") storage.option <- .storage_v1_1(storage.option)
     stopifnot(is.character(genotype.var.name), length(genotype.var.name)==1L)
     if (is.na(genotype.var.name)) genotype.var.name <- "GT"
 
@@ -778,6 +796,8 @@ seqVCF2GDS <- function(vcf.fn, out.fn, header=NULL,
 
         .cat("    compression method: ",
             if (is.character(storage.tmp)) storage.tmp else "customized")
+        if (version != "1.0")
+            .cat("    GDS format version: v", version)
         # 'scenario' is not used with a customized storage option
         if (scenario=="imputation" && is.character(storage.tmp))
         {
@@ -860,7 +880,7 @@ seqVCF2GDS <- function(vcf.fn, out.fn, header=NULL,
     on.exit({ if (!is.null(gfile)) closefn.gds(gfile) }, add=TRUE)
 
     put.attr.gdsn(gfile$root, "FileFormat", "SEQ_ARRAY")
-    put.attr.gdsn(gfile$root, "FileVersion", "v1.0")
+    put.attr.gdsn(gfile$root, "FileVersion", paste0("v", version))
 
     n <- addfolder.gdsn(gfile, "description")
     put.attr.gdsn(n, "vcf.fileformat", header$fileformat)

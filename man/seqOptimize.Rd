@@ -22,7 +22,9 @@ seqOptimize(gdsfile, target=c("chromosome", "by.sample"), format.var=TRUE,
 \details{
     \code{"chromosome"}: adding or updating two additional nodes
     '@chrom_rle_val' and '@chrom_rle_len' for faster chromosome indexing,
-    requiring SeqArray>=v1.20.0.
+    requiring SeqArray>=v1.20.0. The additional nodes are not needed and not
+    added, if "chromosome" is stored using run-length encoding (i.e., the GDS
+    format v1.1, see \code{\link{seqVCF2GDS}}).
 
     \code{"by.sample"}: optimizing GDS file for
     \code{seqApply(..., margin="by.sample")}. Warning: optimizing GDS file for

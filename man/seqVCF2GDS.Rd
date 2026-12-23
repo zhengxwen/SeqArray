@@ -9,10 +9,10 @@
 seqVCF2GDS(vcf.fn, out.fn, header=NULL, storage.option="LZMA_RA",
     info.import=NULL, fmt.import=NULL, genotype.var.name="GT",
     ploidy=NA_integer_, ignore.chr.prefix="chr",
-    scenario=c("general", "imputation"), reference=NULL, start=1L, count=-1L,
-    variant_count=NA_integer_, split=c("variant", "block"), optimize=TRUE,
-    raise.error=TRUE, digest=TRUE, use_Rsamtools=NA, parallel=FALSE,
-    verbose=TRUE)
+    scenario=c("general", "imputation"), version=c("1.0", "1.1"),
+    reference=NULL, start=1L, count=-1L, variant_count=NA_integer_,
+    split=c("variant", "block"), optimize=TRUE, raise.error=TRUE, digest=TRUE,
+    use_Rsamtools=NA, parallel=FALSE, verbose=TRUE)
 seqBCF2GDS(bcf.fn, out.fn, header=NULL, storage.option="LZMA_RA",
     info.import=NULL, fmt.import=NULL, genotype.var.name="GT",
     ploidy=NA_integer_, ignore.chr.prefix="chr",
@@ -48,6 +48,9 @@ seqBCF2GDS(bcf.fn, out.fn, header=NULL, storage.option="LZMA_RA",
     \item{scenario}{"general": use float32 to store floating-point numbers
         (by default); "imputation": use packedreal16 to store DS and GP in the
         FORMAT field with four decimal place accuracy}
+    \item{version}{the format version of the output GDS file: "1.0" (by
+        default); or "1.1", using run-length encoding to store "variant.id",
+        "chromosome" and "phase/data", see details}
     \item{reference}{genome reference, like "hg19", "GRCh37"; if the genome
         reference is not available in VCF files, users could specify the
         reference here}
@@ -115,6 +118,15 @@ higher compression ratio than the zlib algorithm. LZ4
 \code{storage.option="LZ4_RA"} or
 \code{storage.option=seqStorageOption("LZ4_RA")}.
 
+    If \code{version="1.1"}, "variant.id" and "chromosome" are stored using
+run-length encoding without compression, so the additional nodes
+'@chrom_rle_val' and '@chrom_rle_len' are not needed; and "phase/data" is
+stored using run-length encoding together with the compression method in
+\code{storage.option}. The other variables are the same as those in the format
+v1.0. The functions in the package return the same values for both versions,
+but a file of the format v1.1 can not be opened by an earlier version of
+SeqArray without the support of v1.1.
+
     If multiple cores/processes are specified in \code{parallel}, all VCF files
 are scanned to calculate the total number of variants before format conversion,
 and then split by the number of cores/processes.
@@ -154,11 +166,16 @@ seqVCF2GDS(vcf.fn, "tmp.gds", storage.option="ZIP_RA")
 # conversion in parallel
 seqVCF2GDS(vcf.fn, "tmp_p2.gds", storage.option="ZIP_RA", parallel=2L)
 
+# the format v1.1 with run-length encoding
+seqVCF2GDS(vcf.fn, "tmp_v1_1.gds", version="1.1")
+
 
 # display
 (f <- seqOpen("tmp.gds"))
 seqClose(f)
 
+(f <- seqOpen("tmp_v1_1.gds"))
+seqClose(f)
 
 
 # convert without the INFO fields
@@ -181,7 +198,7 @@ seqClose(f)
 
 
 # delete the temporary file
-unlink(c("tmp.gds", "tmp_p2.gds"), force=TRUE)
+unlink(c("tmp.gds", "tmp_p2.gds", "tmp_v1_1.gds"), force=TRUE)
 }
 
 \keyword{gds}

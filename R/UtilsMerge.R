@@ -1039,8 +1039,12 @@ seqResetVariantID <- function(gds.fn, start=1L, set=NULL, digest=TRUE,
         }
         if (is.null(set) || isTRUE(set[i]))
         {
-            nd <- add.gdsn(f, "variant.id", v, compress=dp$compress,
-                replace=TRUE, closezip=TRUE)
+            # keep using run-length encoding if it is used
+            st <- storage.mode(v)
+            if (grepl("^dRle", dp$storage))
+                st <- if (is.integer(v)) "rle.int32" else "rle.float64"
+            nd <- add.gdsn(f, "variant.id", v, storage=st,
+                compress=dp$compress, replace=TRUE, closezip=TRUE)
             if (digest)
                 .DigestCode(nd, TRUE, verbose)
             seqClose(f)

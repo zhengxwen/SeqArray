@@ -1530,6 +1530,16 @@ seqTranspose <- function(gdsfile, var.name, compress=NULL, digest=TRUE,
     # read
     n <- index.gdsn(gdsfile, "chromosome")
     readmode.gdsn(n)
+    # no need of the additional nodes if chromosome is stored using RLE
+    if (grepl("^dRle", objdesp.gdsn(n)$storage))
+    {
+        for (nm in c("@chrom_rle_val", "@chrom_rle_len"))
+        {
+            n <- index.gdsn(gdsfile, nm, silent=TRUE)
+            if (!is.null(n)) delete.gdsn(n)
+        }
+        return(invisible())
+    }
     chr <- read.gdsn(n)
     s <- rle(chr)
     n1 <- add.gdsn(gdsfile, "@chrom_rle_val", s$values, replace=TRUE,

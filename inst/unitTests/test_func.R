@@ -570,3 +570,65 @@ test.gen2gds <- function()
 
 	invisible()
 }
+
+
+test_format_v1_1 <- function()
+{
+	vcf.fn <- seqExampleFileName("vcf")
+	fn <- c("tmp_v1_0.gds", "tmp_v1_1.gds")
+	on.exit(unlink(fn, force=TRUE))
+	seqVCF2GDS(vcf.fn, fn[1L], storage.option="ZIP_RA", verbose=FALSE)
+	seqVCF2GDS(vcf.fn, fn[2L], storage.option="ZIP_RA", version="1.1",
+		verbose=FALSE)
+
+	nm <- c("variant.id", "chromosome", "phase/data")
+	get_desp <- function(f, x)
+		sapply(nm, function(s) objdesp.gdsn(index.gdsn(f, s))[[x]],
+			USE.NAMES=FALSE)
+	get_version <- function(f) get.attr.gdsn(f$root)$FileVersion
+	has_chrom_rle <- function(f)
+		c(exist.gdsn(f, "@chrom_rle_val"), exist.gdsn(f, "@chrom_rle_len"))
+	get_data <- function(f)
+	{
+		seqSetFilter(f, variant.id=seq(2L, 1300L, 7L), sample.sel=c(3L, 10:40),
+			verbose=FALSE)
+		v1 <- seqGetData(f, c("variant.id", "chromosome", "genotype", "phase"))
+		v2 <- seqApply(f, "phase", function(x) x, as.is="list")
+		seqResetFilter(f, verbose=FALSE)
+		v3 <- seqGetData(f, c("variant.id", "chromosome", "phase"))
+		# chromosome indexing
+		seqSetFilterChrom(f, c("2", "22"), verbose=FALSE)
+		v4 <- seqGetData(f, "variant.id")
+		seqResetFilter(f, verbose=FALSE)
+		list(v1, v2, v3, v4)
+	}
+
+	f1 <- seqOpen(fn[1L])
+	v1 <- get_data(f1)
+	checkEquals(get_version(f1), "v1.0", "FileVersion v1.0")
+	checkEquals(has_chrom_rle(f1), c(TRUE, TRUE), "@chrom_rle in v1.0")
+	seqClose(f1)
+	f2 <- seqOpen(fn[2L])
+	v2 <- get_data(f2)
+	ver <- get_version(f2)
+	s2 <- get_desp(f2, "storage")
+	z2 <- get_desp(f2, "compress") != ""
+	r2 <- has_chrom_rle(f2)
+	seqClose(f2)
+	checkEquals(ver, "v1.1", "FileVersion v1.1")
+	checkEquals(s2, c("dRleInt32", "dRleStr8", "dRleUInt8"), "RLE storage")
+	checkEquals(z2, c(FALSE, FALSE, TRUE), "RLE compression")
+	checkEquals(r2, c(FALSE, FALSE), "no @chrom_rle in v1.1")
+	checkIdentical(v1, v2, "v1.0 vs v1.1 data")
+
+	# keep RLE after resetting variant.id
+	seqResetVariantID(fn[2L], start=11L, verbose=FALSE)
+	f2 <- seqOpen(fn[2L])
+	s2 <- get_desp(f2, "storage")
+	id <- seqGetData(f2, "variant.id")
+	seqClose(f2)
+	checkEquals(s2[1L], "dRleInt32", "RLE storage in seqResetVariantID()")
+	checkEquals(id, seq_along(v1[[3L]]$variant.id) + 10L, "new variant.id")
+
+	invisible()
+}
