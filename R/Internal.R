@@ -764,7 +764,8 @@ process_balancing_multiple <- 3L
     idx_flag <- substr(varname, 1L, 1L) == "@"
     if (idx_flag && grepl("/", varname, fixed=TRUE))
         varname <- .var_path(substring(varname, 2L), "@")
-    fullvarname <- paste(path, varname, sep="/")
+    # no leading "/" for the variable in the root, e.g., "variant.id"
+    fullvarname <- if (path == "") varname else paste(path, varname, sep="/")
     info_flag <- substr(fullvarname, 1L, 16L) == "annotation/info/"
     fmt_flag  <- substr(fullvarname, 1L, 18L) == "annotation/format/"
     varname2 <- fullvarname

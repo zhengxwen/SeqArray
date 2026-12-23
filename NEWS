@@ -17,6 +17,12 @@ UTILITIES
       kept in memory as one bit per variant instead of run-length encoding, if
       all values are 0 or 1 and it uses less memory
 
+BUG FIXES
+
+    o `seqStorageOption()` ignored the storage mode and compression method
+      specified for a variable in the root of the GDS file, e.g.,
+      `seqStorageOption(mode=c(position="int64"), allele="ZIP_RA")`
+
 
 CHANGES IN VERSION 1.55.1
 -------------------------
