@@ -2231,10 +2231,9 @@ COREARRAY_DLL_DEFAULT void vec_i32_or_shl2(int32_t *p, size_t n,
 	if (n >= 16)
 	{
 		const __m128i zero = _mm_setzero_si128();
-		const __m128i mask = _mm_set1_epi8(((uint8_t)0xFF) >> nbit);
 		for (; n >= 16; n-=16, s+=16)
 		{
-			__m128i sv4 = _mm_loadu_si128((__m128i const*)s) & mask;
+			__m128i sv4 = _mm_loadu_si128((__m128i const*)s);
 			// low 8 uint8
 			__m128i s_l = _mm_unpacklo_epi8(sv4, zero); // uint8 => uint16 (low)
 			{ 	// 1st 4 int
@@ -2269,10 +2268,9 @@ COREARRAY_DLL_DEFAULT void vec_i32_or_shl2(int32_t *p, size_t n,
 	if (n >= 16)
 	{
 		const int32x4_t vshift = vdupq_n_s32((int32_t)nbit);
-		const uint8x16_t vmask = vdupq_n_u8(((uint8_t)0xFF) >> nbit);
 		for (; n >= 16; n-=16, s+=16)
 		{
-			uint8x16_t sv16 = vandq_u8(vld1q_u8(s), vmask);
+			uint8x16_t sv16 = vld1q_u8(s);
 			// widen uint8 to uint16
 			uint16x8_t s_l = vmovl_u8(vget_low_u8(sv16));
 			uint16x8_t s_h = vmovl_u8(vget_high_u8(sv16));

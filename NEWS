@@ -29,6 +29,11 @@ BUG FIXES
       following samples of the same variant by one. The phase of a haploid
       call is now 0
 
+    o incorrect genotypes, dosages, allele frequencies and missing rates at a
+      site with 256 or more alleles (including the reference), if the number
+      of selected samples times the ploidy is at least 16: the allele indexes
+      >= 256 were truncated, and the missing genotypes were returned as 255
+
 
 CHANGES IN VERSION 1.55.1
 -------------------------
