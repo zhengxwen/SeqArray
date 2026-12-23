@@ -444,6 +444,12 @@ public:
 	///     each range are found by binary search
 	void FindInRange(C_Int32 start, C_Int32 end, CRangeSet &rng,
 		const C_BOOL *sel, C_BOOL *flag);
+	/// append the variants in [start, end) with a position in 'q' (nq positions
+	///     in ascending order, duplicates are allowed) to 'idx' (starting from
+	///     1) and 'pos', only if sel[i]=TRUE when 'sel' is not NULL; a piece of
+	///     [start, end) is skipped in the same way as in FindInRange()
+	void FindMatch(C_Int32 start, C_Int32 end, const int q[], size_t nq,
+		const C_BOOL *sel, vector<int> &idx, vector<int> &pos);
 
 private:
 	/// the minimum and maximum positions of variants in [start, End), and

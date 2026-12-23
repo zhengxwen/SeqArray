@@ -387,20 +387,15 @@ seqSetFilterPos <- function(object, chr, pos, ref=NULL, alt=NULL,
             else
                 i_sub <- which(chr==chr1)
             i_sub <- i_sub[order(pos[i_sub])]
-            if (isTRUE(intersect))
-            {
-                seqFilterPush(object)
-                on.exit(seqFilterPop(object))
-            }
         }
-        # set filter on chromosome first
-        rg <- if (is.null(i_sub)) pos[c(1L, length(pos))] else
-            pos[i_sub[c(1L, length(i_sub))]]
-        seqSetFilterChrom(object, chr1, from.bp=rg[1L], to.bp=rg[2L],
-            intersect=intersect, verbose=FALSE)
-        # gds variant position and index
-        p1 <- seqGetData(object, "position")
-        i1 <- seqGetData(object, "$variant_index")
+        # the variants on the chromosome with any of the positions; the
+        #     positions are read once and piece by piece, and the current
+        #     filter is not changed
+        p0 <- if (is.null(i_sub)) pos else pos[i_sub]
+        if (anyNA(p0)) p0 <- p0[!is.na(p0)]
+        p1 <- .Call(SEQ_FindPosition, object, as.character(chr1), p0,
+            intersect)
+        i1 <- p1[[2L]]; p1 <- p1[[1L]]
         # match, no need to order the positions if they are in ascending order
         ord1 <- if (isFALSE(is.unsorted(p1))) NULL else order(p1)
         .Call(SEQ_FindMatchIndex, pos, ref, alt, i_sub, p1, i1, ord1,

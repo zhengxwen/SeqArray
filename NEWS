@@ -7,6 +7,12 @@ NEW FEATURES
       the indexing of the variables cached by `seqGetData()`, e.g., after
       reading each of many annotation variables once
 
+UTILITIES
+
+    o `seqSetFilterPos()` reads the positions once and piece by piece instead
+      of loading them twice, which is faster and uses less memory; the pieces
+      without any query position are skipped when it is called again
+
 
 CHANGES IN VERSION 1.55.1
 -------------------------

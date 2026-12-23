@@ -1052,6 +1052,52 @@ void CPositionCache::FindInRange(C_Int32 start, C_Int32 end, CRangeSet &rng,
 	}
 }
 
+void CPositionCache::FindMatch(C_Int32 start, C_Int32 end, const int q[],
+	size_t nq, const C_BOOL *sel, vector<int> &idx, vector<int> &pos)
+{
+	const int *const qe = q + nq;
+	while (start < end)
+	{
+		// the variants in [start, ed) are in the same chunk
+		const C_Int32 cst = (start / POS_CACHE_SIZE) * POS_CACHE_SIZE;
+		const C_Int32 ed = (end - cst > POS_CACHE_SIZE) ?
+			(cst + POS_CACHE_SIZE) : end;
+		// skip without reading if there is no selected variant
+		if (!sel || (VEC_BOOL_FIND_TRUE(sel + start, sel + ed) < sel + ed))
+		{
+			// skip if no query position in [minimum, maximum] of the variants
+			const TMinMax &mm = MinMax(start, ed);
+			const int *k = std::lower_bound(q, qe, mm.Min);
+			if ((k < qe) && (*k <= mm.Max))
+			{
+				const C_Int32 *p = Positions(start, ed), *pe = p + (ed - start);
+				if (mm.Sorted)
+				{
+					// move forward along the positions and the query positions
+					for (C_Int32 i=start; p < pe; p++, i++)
+					{
+						while ((k < qe) && (*k < *p)) k++;
+						if (k >= qe) break;
+						if ((*k == *p) && (!sel || sel[i]))
+						{
+							idx.push_back(i + 1); pos.push_back(*p);
+						}
+					}
+				} else {
+					for (C_Int32 i=start; p < pe; p++, i++)
+					{
+						if ((!sel || sel[i]) && std::binary_search(k, qe, *p))
+						{
+							idx.push_back(i + 1); pos.push_back(*p);
+						}
+					}
+				}
+			}
+		}
+		start = ed;
+	}
+}
+
 void CPositionCache::Load(C_Int32 st, C_Int32 ed)
 {
 	if (!_Node)
