@@ -23,6 +23,12 @@ BUG FIXES
       specified for a variable in the root of the GDS file, e.g.,
       `seqStorageOption(mode=c(position="int64"), allele="ZIP_RA")`
 
+    o `seqVCF2GDS()` stored incorrect "phase/data" if the number of alleles in
+      a genotype is less than the ploidy of the file (e.g., the haploid calls
+      "0" and "." in a diploid file): each of them shifted the phases of the
+      following samples of the same variant by one. The phase of a haploid
+      call is now 0
+
 
 CHANGES IN VERSION 1.55.1
 -------------------------

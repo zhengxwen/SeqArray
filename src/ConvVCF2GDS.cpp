@@ -1962,6 +1962,8 @@ COREARRAY_DLL_EXPORT SEXP SEQ_VCF_Parse(SEXP vcf_fn, SEXP header,
 						I32s.clear(); // genotype extra data
 						I8s.clear(); // phase extra data
 						size_t tmp_num_ploidy = 0;
+						// the end of the phase values of this sample
+						C_Int8 *const pPhaseEnd = pPhase + num_ploidy_less;
 
 						while (p < end)
 						{
@@ -1995,7 +1997,9 @@ COREARRAY_DLL_EXPORT SEXP SEQ_VCF_Parse(SEXP vcf_fn, SEXP header,
 
 						for (size_t m=tmp_num_ploidy; m < num_ploidy; m++)
 							*pGeno ++ = -1;
-						for (size_t m=tmp_num_ploidy; m < num_ploidy_less; m++)
+						// always move to the next sample, e.g., no separator in a haploid
+						//     call "0" or "."
+						while (pPhase < pPhaseEnd)
 							*pPhase ++ = 0;
 
 						// check "genotype/extra", e.g., triploid call: 0/0/1
