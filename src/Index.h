@@ -150,7 +150,8 @@ protected:
 // Indexing object
 // ===========================================================
 
-/// Indexing object with run-length encoding
+/// Indexing object with run-length encoding, or one bit per variant if all
+///     values are 0 or 1 and it uses less memory
 class COREARRAY_DLL_LOCAL CIndex
 {
 public:
@@ -162,7 +163,8 @@ public:
 	/// constructor
 	CIndex();
 
-	/// load data and represent as run-length encoding
+	/// load data and represent as run-length encoding, or one bit per variant
+	///     if all values are 0 or 1 and it uses less memory
 	void Init(PdContainer Obj, const char *varname);
 	/// load data and represent as run-length encoding
 	void InitOne(int num);
@@ -197,6 +199,19 @@ protected:
 	bool has_index;
 	/// the maximum value in Values
 	int val_max;
+	/// one bit per variant, the first variant is the lowest bit; if it is not
+	///     empty, Values and Lengths are not used
+	vector<C_UInt64> Bits;
+	/// the number of ones in Bits before each block of 512 variants
+	vector<C_UInt32> BitSum;
+
+	/// append the runs of the first 'n' variants in Bits to Values and Lengths
+	void BitsToRLE(size_t n);
+	/// return the value of a variant in Bits
+	inline int BitValue(size_t pos) const
+		{ return (Bits[pos >> 6] >> (pos & 63)) & 1; }
+	/// return the number of ones in Bits before a variant
+	C_Int64 BitRank(size_t pos) const;
 };
 
 
@@ -444,6 +459,12 @@ public:
 	///     each range are found by binary search
 	void FindInRange(C_Int32 start, C_Int32 end, CRangeSet &rng,
 		const C_BOOL *sel, C_BOOL *flag);
+	/// append the variants in [start, end) with a position in 'q' (nq positions
+	///     in ascending order, duplicates are allowed) to 'idx' (starting from
+	///     1) and 'pos', only if sel[i]=TRUE when 'sel' is not NULL; a piece of
+	///     [start, end) is skipped in the same way as in FindInRange()
+	void FindMatch(C_Int32 start, C_Int32 end, const int q[], size_t nq,
+		const C_BOOL *sel, vector<int> &idx, vector<int> &pos);
 
 private:
 	/// the minimum and maximum positions of variants in [start, End), and
