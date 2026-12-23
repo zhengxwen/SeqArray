@@ -1,3 +1,13 @@
+CHANGES IN VERSION 1.55.2
+-------------------------
+
+NEW FEATURES
+
+    o new function `seqUnloadNode()` to unload GDS nodes from memory and clear
+      the indexing of the variables cached by `seqGetData()`, e.g., after
+      reading each of many annotation variables once
+
+
 CHANGES IN VERSION 1.55.1
 -------------------------
 

@@ -541,6 +541,62 @@ seqGetData <- function(gdsfile, var.name, .useraw=FALSE, .padNA=TRUE,
 
 print.SeqVarDataList <- function(x, ...) str(x)
 
+
+
+#######################################################################
+# Unload GDS nodes from memory, and clear the indexing of the variables
+#   cached by seqGetData()
+#
+seqUnloadNode <- function(gdsfile, node)
+{
+    # check
+    stopifnot(inherits(gdsfile, "SeqVarGDSClass"))
+    if (inherits(node, "gdsn.class")) node <- list(node)
+    if (is.character(node))
+    {
+        if (anyNA(node)) stop("'node' should not contain NA.")
+        node <- lapply(node, function(nm) index.gdsn(gdsfile, nm))
+    } else if (!is.list(node) ||
+        !all(vapply(node, inherits, TRUE, what="gdsn.class")))
+    {
+        stop("'node' should be a character vector of variable names, ",
+            "a gdsn.class object or a list of gdsn.class objects.")
+    }
+    # the array nodes to be unloaded: a folder with "data" (e.g., "genotype",
+    #   "phase" or "annotation/format/DP") is replaced by "data", and a
+    #   variable is unloaded together with its index (e.g., "@AA" for "AA")
+    lst <- list()
+    path <- character()
+    for (nd in node)
+    {
+        if (objdesp.gdsn(nd)$type %in% c("Folder", "VFolder"))
+        {
+            n <- index.gdsn(nd, "data", silent=TRUE)
+            if (is.null(n))
+            {
+                stop("Not allowed to unload a folder without 'data': ",
+                    sQuote(name.gdsn(nd, fullname=TRUE)), ".")
+            }
+            nd <- n
+        }
+        nm <- sub("^@", "", name.gdsn(nd))
+        folder <- getfolder.gdsn(nd)
+        for (s in c(nm, paste0("@", nm)))
+        {
+            n <- index.gdsn(folder, s, silent=TRUE)
+            if (!is.null(n))
+            {
+                lst <- c(lst, list(n))
+                path <- c(path, name.gdsn(n, fullname=TRUE))
+            }
+        }
+    }
+    # clear the cached indexing before unloading the nodes
+    .Call(SEQ_ClearVarMapNode, gdsfile, unique(path))
+    for (n in lst[!duplicated(path)]) unload.gdsn(n)
+    invisible()
+}
+
 seqNewVarData <- function(len, data)
 {
     # check

@@ -1513,6 +1513,31 @@ COREARRAY_DLL_EXPORT SEXP SEQ_ClearVarMap(SEXP gdsfile)
 	COREARRAY_CATCH
 }
 
+/// Clear the variables in VarMap which use the GDS nodes given by their paths
+///     (with the cached indexing), before the nodes are unloaded
+COREARRAY_DLL_EXPORT SEXP SEQ_ClearVarMapNode(SEXP gdsfile, SEXP path)
+{
+	COREARRAY_TRY
+		CFileInfo &File = GetFileInfo(gdsfile);
+		map<string, TVarMap> &VarMap = File.VarMap();
+		for (R_xlen_t i=0; i < XLENGTH(path); i++)
+		{
+			const string s(CHAR(STRING_ELT(path, i)));
+			// TVarMap::Name is the path of the GDS node used by the variable
+			map<string, TVarMap>::iterator it = VarMap.begin();
+			while (it != VarMap.end())
+			{
+				if (it->second.Name == s)
+					VarMap.erase(it++);
+				else
+					it++;
+			}
+			// the positions cached in a sliding window
+			if (s == "position") File.ResetPosition();
+		}
+	COREARRAY_CATCH
+}
+
 
 // ===========================================================
 // Get system configuration
@@ -1903,7 +1928,7 @@ COREARRAY_DLL_EXPORT void R_init_SeqArray(DllInfo *info)
 
 		CALL(SEQ_SetProcess, 3),            CALL(SEQ_SetProcessBlock, 2),
 		CALL(SEQ_AppendFill, 3),
-		CALL(SEQ_ClearVarMap, 1),
+		CALL(SEQ_ClearVarMap, 1),           CALL(SEQ_ClearVarMapNode, 2),
 
 		CALL(SEQ_bgzip_create, 1),        CALL(SEQ_bgzip_is, 1),
 		CALL(SEQ_bgzip_index, 2),         CALL(SEQ_bgzip_split, 2),
