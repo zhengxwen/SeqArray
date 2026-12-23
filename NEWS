@@ -13,6 +13,10 @@ UTILITIES
       of loading them twice, which is faster and uses less memory; the pieces
       without any query position are skipped when it is called again
 
+    o the index of a variable-length variable (e.g., "annotation/info/@AA") is
+      kept in memory as one bit per variant instead of run-length encoding, if
+      all values are 0 or 1 and it uses less memory
+
 
 CHANGES IN VERSION 1.55.1
 -------------------------

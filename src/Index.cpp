@@ -57,55 +57,187 @@ CIndex::CIndex()
 	val_max = 0;
 }
 
+/// the first n bits (0 < n <= 64) are ones
+static inline C_UInt64 bit_mask(size_t n)
+{
+	return (n >= 64) ? ~C_UInt64(0) : ((C_UInt64(1) << n) - 1);
+}
+
+/// the index of the lowest bit that is one, w != 0
+static inline int bit_first(C_UInt64 w)
+{
+	return POPCNT_U64((w & (~w + 1)) - 1);
+}
+
+/// pack n values (n <= 64) to bits, 1 for any non-zero value
+static inline C_UInt64 bit_pack(const C_BOOL *p, size_t n)
+{
+	C_UInt64 w = 0;
+	size_t i = 0;
+#ifdef COREARRAY_ENDIAN_LITTLE
+	for (; i+8 <= n; i+=8)
+	{
+		C_UInt64 x;
+		memcpy(&x, p + i, 8);
+		if (x == 0) continue;
+		// the lowest bit in each byte is one if the byte is not zero
+		x |= x >> 4; x &= 0x0F0F0F0F0F0F0F0FULL;
+		x |= x >> 2; x &= 0x0303030303030303ULL;
+		x |= x >> 1; x &= 0x0101010101010101ULL;
+		// gather the lowest bits
+		w |= ((x * 0x0102040810204080ULL) >> 56) << i;
+	}
+#endif
+	for (; i < n; i++) w |= C_UInt64(p[i] != 0) << i;
+	return w;
+}
+
+/// append a run
+static inline void rle_append(vector<int> &val, vector<C_UInt32> &len, int v,
+	C_UInt32 n)
+{
+	if (!val.empty() && (val.back() == v))
+	{
+		len.back() += n;
+	} else {
+		val.push_back(v); len.push_back(n);
+	}
+}
+
+void CIndex::BitsToRLE(size_t n)
+{
+	const size_t nw = (n + 63) >> 6;
+	for (size_t i=0; i < n; )
+	{
+		// find the next variant with a different value
+		const int v = BitValue(i);
+		const C_UInt64 flip = v ? ~C_UInt64(0) : 0;
+		size_t k = i >> 6;
+		C_UInt64 w = (Bits[k] ^ flip) & (~C_UInt64(0) << (i & 63));
+		while ((w == 0) && (++k < nw)) w = Bits[k] ^ flip;
+		size_t j = (w != 0) ? ((k << 6) + bit_first(w)) : n;
+		if (j > n) j = n;
+		rle_append(Values, Lengths, v, j - i);
+		i = j;
+	}
+}
+
+C_Int64 CIndex::BitRank(size_t pos) const
+{
+	const size_t k = pos >> 6;
+	C_Int64 s = BitSum[k >> 3];
+	for (size_t i=k & ~size_t(7); i < k; i++) s += POPCNT_U64(Bits[i]);
+	if (pos & 63) s += POPCNT_U64(Bits[k] & bit_mask(pos & 63));
+	return s;
+}
+
 void CIndex::Init(PdContainer Obj, const char *varname)
 {
+	const ssize_t SIZE = 65536;  // a multiple of 64
+	int Buffer[SIZE];
+	C_BOOL BufBit[SIZE];
 	Values.clear();
 	Lengths.clear();
-	int Buffer[65536];
+	Bits.clear();
+	BitSum.clear();
 	C_Int64 n = GDS_Array_GetTotalCount(Obj);
 	if (n > INT_MAX)
 		throw ErrSeqArray("Invalid dimension in CIndex.");
+	char classname[32] = { 0 };
+	GDS_Node_GetClassName(Obj, classname, sizeof(classname));
+	const bool is_bit1 = (strcmp(classname, "dBit1") == 0);
 
 	CdIterator it;
 	GDS_Iter_GetStart(Obj, &it);
 	TotalLength = n;
-	int last = -1;
-	C_UInt32 repeat = 0;
 	bool if_neg_val = false;
+	// use Bits until there is a value > 1
+	bool use_bit = true;
+	Bits.resize((TotalLength + 63) >> 6);
+	size_t n_run = 0;    // the number of runs in Bits
+	C_UInt64 last = 0;   // the last value in Bits
 
-	while (n > 0)
+	for (size_t start=0; n > 0; )
 	{
-		ssize_t m = (n <= 65536) ? n : 65536;
-		GDS_Iter_RData(&it, Buffer, m, svInt32);
-		n -= m;
-		for (int *p = Buffer; m > 0; m--)
+		const ssize_t m = (n <= SIZE) ? n : SIZE;
+		if (is_bit1)
 		{
-			int v = *p++;
-			if (v < 0) { v = 0; if_neg_val = true; }
-			if (v == last)
+			GDS_Iter_RData(&it, BufBit, m, svInt8);
+		} else {
+			GDS_Iter_RData(&it, Buffer, m, svInt32);
+			int vmin = 0, vmax = 0;
+			for (ssize_t i=0; i < m; i++)
 			{
-				repeat ++;
-			} else {
-				if (repeat > 0)
-				{
-					Values.push_back(last);
-					Lengths.push_back(repeat);					
-				}
-				last = v; repeat = 1;
+				if (Buffer[i] < vmin) vmin = Buffer[i];
+				if (Buffer[i] > vmax) vmax = Buffer[i];
+			}
+			if (vmin < 0)
+			{
+				if_neg_val = true;
+				for (ssize_t i=0; i < m; i++)
+					if (Buffer[i] < 0) Buffer[i] = 0;
+			}
+			if (use_bit && (vmax > 1))
+			{
+				use_bit = false;
+				BitsToRLE(start);
+				vector<C_UInt64>().swap(Bits);
+			}
+			if (use_bit)
+				for (ssize_t i=0; i < m; i++) BufBit[i] = Buffer[i];
+		}
+		if (use_bit)
+		{
+			if (start == 0) { n_run = 1; last = (BufBit[0] != 0); }
+			C_UInt64 *pw = &Bits[start >> 6];
+			for (ssize_t i=0; i < m; i+=64)
+			{
+				const size_t k = (m - i < 64) ? (m - i) : 64;
+				const C_UInt64 w = bit_pack(BufBit + i, k);
+				// ones if different from the previous value
+				n_run += POPCNT_U64((w ^ ((w << 1) | last)) & bit_mask(k));
+				last = w >> 63;
+				*pw++ = w;
+			}
+		} else {
+			for (ssize_t i=0; i < m; )
+			{
+				const int v = Buffer[i];
+				ssize_t j = i + 1;
+				while ((j < m) && (Buffer[j] == v)) j++;
+				rle_append(Values, Lengths, v, j - i);
+				i = j;
 			}
 		}
+		start += m; n -= m;
 	}
-	if (repeat > 0)
+
+	if (use_bit)
 	{
-		Values.push_back(last);
-		Lengths.push_back(repeat);					
+		// use the one with less memory
+		const size_t n_sum = (Bits.size() + 7) >> 3;
+		if (n_run*(sizeof(int) + sizeof(C_UInt32)) <=
+			Bits.size()*sizeof(C_UInt64) + n_sum*sizeof(C_UInt32))
+		{
+			Values.reserve(n_run); Lengths.reserve(n_run);
+			BitsToRLE(TotalLength);
+			vector<C_UInt64>().swap(Bits);
+		} else {
+			BitSum.resize(n_sum);
+			C_UInt32 sum = 0;
+			for (size_t i=0; i < Bits.size(); i++)
+			{
+				if ((i & 7) == 0) BitSum[i >> 3] = sum;
+				sum += POPCNT_U64(Bits[i]);
+			}
+		}
 	}
 
 	Position = 0;
 	AccSum = 0;
 	AccIndex = AccOffset = 0;
 	has_index = true;
-	val_max = 0;
+	val_max = Bits.empty() ? 0 : 1;
 	for (size_t i=0; i < Values.size(); i++)
 		if (Values[i] > val_max) val_max = Values[i];
 
@@ -119,6 +251,8 @@ void CIndex::InitOne(int num)
 	Values.push_back(1);
 	Lengths.clear();
 	Lengths.push_back(num);
+	Bits.clear();
+	BitSum.clear();
 	TotalLength = num;
 	Position = 0;
 	AccSum = 0;
@@ -131,6 +265,12 @@ void CIndex::GetInfo(size_t pos, C_Int64 &Sum, int &Value)
 {
 	if (pos >= TotalLength)
 		throw ErrSeqArray("Invalid position in CIndex.");
+	if (!Bits.empty())
+	{
+		Sum = BitRank(pos);
+		Value = BitValue(pos);
+		return;
+	}
 	if (pos < Position)
 	{
 		Position = 0;
@@ -158,48 +298,9 @@ void CIndex::GetInfo(size_t pos, C_Int64 &Sum, int &Value)
 
 SEXP CIndex::GetLen_Sel(const C_BOOL sel[])
 {
-	size_t n;
-	const C_BOOL *p = (C_BOOL *)vec_i8_cnt_nonzero_ptr((const int8_t *)sel,
-		TotalLength, &n);
-	SEXP ans = NEW_INTEGER(n);
-	if (n > 0)
-	{
-		int *pV = &Values[0];
-		C_UInt32 *pL = &Lengths[0];
-		size_t L = *pL;
-		// skip non-selection
-		for (size_t m=p-sel; m > 0; )
-		{
-			if (L == 0)
-			{
-				L = *(++pL); pV ++;
-				continue;  // in case, L = 0
-			}
-			if (L <= m)
-			{
-				m -= L; L = 0;
-			} else {
-				L -= m; m = 0;
-			}
-		}
-		// get lengths
-		int *pAns = INTEGER(ans);
-		while (n > 0)
-		{
-			if (L == 0)
-			{
-				L = *(++pL); pV ++;
-				continue;  // in case, L = 0
-			}
-			L--;
-			if (*p++)
-			{
-				*pAns++ = *pV;
-				n --;
-			}
-		}
-	}
-	return ans;
+	int st, cnt;
+	vector<C_BOOL> var_sel;
+	return GetLen_Sel(sel, st, cnt, var_sel);
 }
 
 SEXP CIndex::GetLen_Sel(const C_BOOL sel[], int &out_var_start,
@@ -211,69 +312,103 @@ SEXP CIndex::GetLen_Sel(const C_BOOL sel[], int &out_var_start,
 	SEXP ans = NEW_INTEGER(n);
 	out_var_start = 0;
 	out_var_count = 0;
+	out_var_sel.clear();
+	if (n <= 0) return ans;
 
-	if (n > 0)
+	int *pAns = INTEGER(ans);
+	// the selected variants are in [start, end)
+	const size_t start = p - sel;
+	size_t end = TotalLength;
+	while (!sel[end-1]) end--;
+
+	if (!Bits.empty())
 	{
-		int *pV = &Values[0];
-		C_UInt32 *pL = &Lengths[0];
-		size_t L = *pL;
-		// skip non-selection
-		for (size_t m=p-sel; m > 0; )
+		out_var_start = BitRank(start);
+		out_var_count = BitRank(end-1) + BitValue(end-1) - out_var_start;
+		out_var_sel.resize(out_var_count, FALSE);
+		if (out_var_count <= 0)
 		{
-			if (L == 0)
-			{
-				L = *(++pL); pV ++;
-				continue;  // in case, L = 0
-			}
-			if (L <= m)
-			{
-				m -= L; out_var_start += L * (*pV); L = 0;
-			} else {
-				L -= m; out_var_start += m * (*pV); m = 0;
-			}
+			memset(pAns, 0, sizeof(int)*n);
+			return ans;
 		}
-		sel = p;
-		// get the total length
-		int *pVV = pV;
-		C_UInt32 *pLL = pL;
-		size_t LL = L;
-		int *pAns = INTEGER(ans);
-		for (size_t m=n; m > 0; )
+		// 64 variants each time; the values before 'start' are not selected,
+		//     so 'off' could be negative at the beginning
+		C_BOOL *const pB = &out_var_sel[0];
+		C_Int64 off = BitRank(start & ~size_t(63)) - out_var_start;
+		for (size_t i=start & ~size_t(63); i < end; i+=64)
 		{
-			if (L == 0)
+			const C_UInt64 w = Bits[i >> 6];
+			C_UInt64 s = bit_pack(sel + i, (end - i < 64) ? (end - i) : 64);
+			const int nw = POPCNT_U64(w);
+			if (s == ~C_UInt64(0))
 			{
-				L = *(++pL); pV ++;
-				continue;  // in case, L = 0
-			}
-			L--;
-			out_var_count += (*pV);
-			if (*p++)
-			{
-				*pAns++ = *pV;
-				m --;
-			}
-		}
-		// set bool selection
-		out_var_sel.resize(out_var_count, TRUE);
-		C_BOOL *pB = &out_var_sel[0];
-		p = sel; pV = pVV; pL = pLL; L = LL;
-		while (n > 0)
-		{
-			if (L == 0)
-			{
-				L = *(++pL); pV ++;
-				continue;  // in case, L = 0
-			}
-			L--;
-			if (*p++)
-			{
-				pB += *pV; n --;
+				// all of 64 variants are selected
+				for (int j=0; j < 64; j++) pAns[j] = (w >> j) & 1;
+				pAns += 64;
+				memset(pB + off, TRUE, nw);
 			} else {
-				for (size_t m=*pV; m > 0; m--) *pB++ = FALSE;
+				for (; s != 0; s &= s - 1)
+				{
+					const int j = bit_first(s);
+					const int v = (w >> j) & 1;
+					*pAns++ = v;
+					if (v) pB[off + POPCNT_U64(w & ((C_UInt64(1) << j) - 1))] = TRUE;
+				}
 			}
+			off += nw;
 		}
 	} else {
-		out_var_sel.clear();
+		// find the run with the first selected variant
+		const int *pV = &Values[0];
+		const C_UInt32 *pL = &Lengths[0];
+		size_t ed = *pL;  // the end of the current run
+		C_Int64 sum = 0;
+		while (ed <= start)
+		{
+			sum += C_Int64(*pL) * (*pV);
+			pV ++; pL ++; ed += *pL;
+		}
+		out_var_start = sum + C_Int64(start - (ed - *pL)) * (*pV);
+		// get the total length
+		C_Int64 cnt = 0;
+		{
+			const int *v = pV;
+			const C_UInt32 *l = pL;
+			for (size_t i=start, e=ed; i < end; )
+			{
+				const size_t k = (e < end) ? e : end;
+				cnt += C_Int64(k - i) * (*v);
+				i = k;
+				if (i < end) { v ++; l ++; e += *l; }
+			}
+		}
+		out_var_count = cnt;
+		out_var_sel.resize(cnt, TRUE);
+		C_BOOL *pB = (cnt > 0) ? &out_var_sel[0] : NULL;
+		// for each run
+		for (size_t i=start; i < end; )
+		{
+			const int v = *pV;
+			const size_t k = (ed < end) ? ed : end, m = k - i;
+			const C_BOOL *s = sel + i;
+			if (v <= 1)
+			{
+				// the selection of values is the selection of variants if v=1
+				if (v == 1) { memcpy(pB, s, m); pB += m; }
+				for (size_t c=vec_i8_cnt_nonzero((const int8_t*)s, m); c > 0; c--)
+					*pAns++ = v;
+			} else {
+				for (size_t j=0; j < m; j++, pB+=v)
+				{
+					if (s[j])
+						*pAns++ = v;
+					else
+						memset(pB, FALSE, v);
+				}
+			}
+			i = k;
+			if (i < end) { pV ++; pL ++; ed += *pL; }
+		}
 	}
 
 	return ans;
