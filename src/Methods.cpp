@@ -1221,6 +1221,190 @@ struct TIndexOrder
 	inline R_xlen_t operator[](R_xlen_t j) const { return (R_xlen_t)ord[j] - 1; }
 };
 
+/// The input and output of find_match_index(), and the threads
+template<typename TIndex0, typename TIndex1> struct TFindMatch
+{
+	/// a part of the query and GDS positions for a thread
+	struct TPart
+	{
+		R_xlen_t i, i_end;  ///< the query positions k0[i], .., k0[i_end-1]
+		R_xlen_t j, j_end;  ///< the GDS positions k1[j], .., k1[j_end-1]
+		R_xlen_t n_i2;      ///< the number of variants saved in &oi2[j]
+	};
+
+	const int *p0, *p1, *i1;  ///< pos0, pos1, idx1
+	const SEXP *ref0, *alt0;  ///< query ref and alt, or NULL
+	TIndex0 k0;
+	TIndex1 k1;
+	int *oi1, *oi2;           ///< output; oi2 is NULL if it is not needed
+	vector<TPart> part;
+
+	TFindMatch(const TIndex0 &_k0, const TIndex1 &_k1): k0(_k0), k1(_k1) { }
+
+	/// split the query and GDS positions into n parts at most, the same
+	///     position is always in one part
+	void Split(R_xlen_t n0, R_xlen_t n1, int n)
+	{
+		part.clear();
+		TPart v;
+		v.i = v.j = v.n_i2 = 0;
+		for (int t=1; t < n; t++)
+		{
+			const int pos = p1[k1[(R_xlen_t)((double)n1 * t / n)]];
+			// the first GDS position >= pos
+			R_xlen_t st = v.j, ed = n1;
+			while (st < ed)
+			{
+				const R_xlen_t m = st + (ed - st) / 2;
+				if (p1[k1[m]] < pos) st = m + 1; else ed = m;
+			}
+			if (st <= v.j) continue;
+			v.j_end = st;
+			// the first query position >= pos (NA is at the end)
+			st = v.i; ed = n0;
+			while (st < ed)
+			{
+				const R_xlen_t m = st + (ed - st) / 2;
+				const int x = p0[k0[m]];
+				if ((x != NA_INTEGER) && (x < pos)) st = m + 1; else ed = m;
+			}
+			v.i_end = st;
+			part.push_back(v);
+			v.i = v.i_end; v.j = v.j_end;
+		}
+		v.i_end = n0; v.j_end = n1;
+		part.push_back(v);
+	}
+
+	/// the function called by each thread
+	static void Proc(PdAbstractArray node, int i_thread, void *param)
+	{
+		TFindMatch &pm = *(TFindMatch*)param;
+		if (i_thread < (int)pm.part.size())
+			pm.Match(node, pm.part[i_thread]);
+	}
+
+	/// fill the output using sort-merge with ref & alt (if provided)
+	void Match(PdAbstractArray node_allele, TPart &pt)
+	{
+		const bool need_i2 = (oi2 != NULL);
+		int *out_i2 = need_i2 ? (oi2 + pt.j) : NULL;
+		// allele in the GDS file
+		vector<string> allele_vec;
+		vector<C_BOOL> allele_flag_vec;
+
+		const R_xlen_t n0 = pt.i_end, n1 = pt.j_end;
+		R_xlen_t i = pt.i, j = pt.j;
+		while (i < n0)
+		{
+			int v0 = p0[k0[i]];
+			// advance j past values smaller than v0
+			while ((j < n1) && (p1[k1[j]] < v0)) j++;
+			// find the run of equal values on the right side
+			R_xlen_t j_start = j;
+			R_xlen_t j_end = j;
+			if (j < n1 && p1[k1[j]] == v0)
+			{
+				while ((j_end < n1) && (p1[k1[j_end]] == v0))
+					j_end ++;
+				if (ref0 && (j_start < j_end))
+				{
+					// read allele data from the GDS file
+					R_xlen_t n_allele = j_end - j_start;
+					if (n_allele > allele_vec.size()) allele_vec.resize(n_allele);
+					// reset allele flag vector
+					const int st = i1[k1[j_start]];
+					R_xlen_t n = i1[k1[j_end-1]] - st + 1;
+					if (n <= 0)
+						throw ErrSeqArray("SEQ_FindMatchIndex: invalid variant index range.");
+					if (n > allele_flag_vec.size()) allele_flag_vec.resize(n);
+					memset(&allele_flag_vec[0], 0, sizeof(C_BOOL)*n);
+					int last = -1;  // used for checking
+					for (R_xlen_t jj = j_start; jj < j_end; jj++)
+					{
+						int ii = i1[k1[jj]] - st;
+						if (ii <= last)
+							throw ErrSeqArray("SEQ_FindMatchIndex: allele index not increasing.");
+						last = ii;
+						allele_flag_vec[ii] = TRUE;
+					}
+					// read
+					const C_Int32 start = st-1, length = n;
+					const C_BOOL *sel = &allele_flag_vec[0];
+					GDS_Array_ReadDataEx(node_allele, &start, &length, &sel,
+						&allele_vec[0], svStrUTF8);
+				}
+			}
+			// emit cross-product for all left entries with this position
+			while ((i < n0) && (p0[k0[i]] == v0))
+			{
+				if (j_start < j_end)
+				{
+					if (ref0)
+					{
+						// check: (is.na(ref) | ref==r) & (is.na(alt) | alt==a)
+						const R_xlen_t k0_i = k0[i];
+						SEXP ref_s = ref0[k0_i];
+						SEXP alt_s = alt0[k0_i];
+						const bool ref_is_na = (ref_s == NA_STRING);
+						const bool alt_is_na = (alt_s == NA_STRING);
+						const char *ref = ref_is_na ? "" : CHAR(ref_s);
+						const char *alt = alt_is_na ? "" : CHAR(alt_s);
+						const int i1_k1_j_start = i1[k1[j_start]];
+						int found = NA_INTEGER;
+						for (R_xlen_t jj = j_start; jj < j_end; jj++)
+						{
+							const string &al = allele_vec[jj - j_start];
+							// parse "ref,alt" from GDS allele string
+							size_t cp = al.find(',');
+							bool ref_ok = ref_is_na ||
+								(cp != string::npos ? (al.compare(0, cp, ref) == 0) : (al == ref));
+							if (!ref_ok) continue;
+							bool alt_ok = alt_is_na ||
+								(cp != string::npos ? (strcmp(alt, al.c_str()+cp+1) == 0) : false);
+							if (alt_ok)
+							{
+								const int i1_index = i1[k1[jj]];
+								if (found < 0) found = i1_index;
+								if (need_i2 && allele_flag_vec[i1_index - i1_k1_j_start])
+								{
+									allele_flag_vec[i1_index - i1_k1_j_start] = 0;  // mark as used
+									*out_i2++ = i1_index;
+								}
+							}
+						}
+						oi1[i] = found;
+					} else {
+						// no allele check: all entries match
+						// use the first one as the representative
+						const int i1_k1_j_start = i1[k1[j_start]];
+						oi1[i] = i1_k1_j_start;
+						// fill out_i2 once for this position group
+						if (need_i2)
+						{
+							for (R_xlen_t jj = j_start; jj < j_end; jj++)
+								*out_i2++ = i1[k1[jj]];
+						}
+						// set oi1 for remaining left entries at this position
+						i++;
+						while ((i < n0) && (p0[k0[i]] == v0))
+						{
+							oi1[i] = i1_k1_j_start;
+							i++;
+						}
+						break;
+					}
+				} else {
+					// not found: output NA for right index
+					oi1[i] = NA_INTEGER;
+				}
+				i++;
+			}
+		}
+		if (need_i2) pt.n_i2 = out_i2 - (oi2 + pt.j);
+	}
+};
+
 /// Many-to-many left join on integer position key using sort-merge join
 /// pos0: full query position vector
 /// ref0, alt0: query ref/alt character vectors (or R_NilValue if NULL)
@@ -1233,176 +1417,58 @@ struct TIndexOrder
 ///     TIndexOrder); the order of pos0 and pos1 is not checked in the loops
 /// node: GDS node for allele data
 /// need_i2: whether to return multiple matches for the same position
+/// fn, num_thread: read allele with multiple threads if fn is not NULL
 /// Returns a list with i0, i1 and i2 integer vectors
 template<typename TIndex0, typename TIndex1> static SEXP find_match_index(
 	SEXP pos0, SEXP ref0, SEXP alt0, SEXP ord0, const TIndex0 &k0,
 	R_xlen_t n0, SEXP pos1, SEXP idx1, const TIndex1 &k1, SEXP node,
-	bool need_i2)
+	bool need_i2, const char *fn, int num_thread)
 {
 	const R_xlen_t n1 = XLENGTH(pos1);
-	const int *p0 = INTEGER(pos0);
-	const int *p1 = INTEGER(pos1);
-	const int *i1 = INTEGER(idx1);
 	const bool use_allele = !Rf_isNull(ref0) && !Rf_isNull(alt0);
 
-	R_xlen_t total = 0;
-	if (need_i2)
-	{
-		// First pass: max count total output rows using sort-merge
-		R_xlen_t i = 0, j = 0;
-		while (i < n0)
-		{
-			int v0 = p0[k0[i]];
-			// advance j past values smaller than v0
-			while (j < n1 && p1[k1[j]] < v0) j++;
-			if (j < n1 && p1[k1[j]] == v0)
-			{
-				// count duplicates on both sides
-				R_xlen_t cnt0 = 0;
-				for (R_xlen_t ii = i; ii < n0 && p0[k0[ii]] == v0; ii++)
-					cnt0 ++;
-				R_xlen_t cnt1 = 0;
-				for (R_xlen_t jj = j; jj < n1 && p1[k1[jj]] == v0; jj++)
-					cnt1 ++;
-				// each right entry written at most once (cnt1) in out_i2
-				total += cnt1;
-				i += cnt0;
-			} else {
-				// no match: count consecutive duplicates on left side
-				R_xlen_t cnt0 = 0;
-				for (R_xlen_t ii = i; ii < n0 && p0[k0[ii]] == v0; ii++)
-					cnt0 ++;
-				i += cnt0;
-			}
-		}
-	}
-
-	// Allocate output (named list: i0, i1, i2)
+	// Allocate output (named list: i0, i1, i2), each GDS position is returned
+	//     in i2 once at most
 	SEXP rv_ans = PROTECT(Rf_allocVector(VECSXP, 3));
 	SET_VECTOR_ELT(rv_ans, 0, ord0);
 	SEXP out_i1 = PROTECT(Rf_allocVector(INTSXP, n0));
 	SET_VECTOR_ELT(rv_ans, 1, out_i1);
-	SEXP out_i2 = PROTECT(Rf_allocVector(INTSXP, total));
+	SEXP out_i2 = PROTECT(Rf_allocVector(INTSXP, need_i2 ? n1 : 0));
 	SET_VECTOR_ELT(rv_ans, 2, out_i2);
 
-	int *oi1 = INTEGER(out_i1);
-	int *oi2 = need_i2 ? INTEGER(out_i2) : NULL;
-	if (need_i2)
-		for (R_xlen_t k=0; k < total; k++) oi2[k] = NA_INTEGER;
-	R_xlen_t oi2_index = 0;
+	TFindMatch<TIndex0, TIndex1> pm(k0, k1);
+	pm.p0 = INTEGER(pos0); pm.p1 = INTEGER(pos1); pm.i1 = INTEGER(idx1);
+	// STRING_PTR_RO() is called here, since it can allocate memory in R
+	pm.ref0 = use_allele ? STRING_PTR_RO(ref0) : NULL;
+	pm.alt0 = use_allele ? STRING_PTR_RO(alt0) : NULL;
+	pm.oi1 = INTEGER(out_i1);
+	pm.oi2 = need_i2 ? INTEGER(out_i2) : NULL;
 
-	// allele in the GDS file
-	vector<string> allele_vec;
-	vector<C_BOOL> allele_flag_vec;
-	PdGDSObj node_allele = GDS_R_SEXP2Obj(node, TRUE);
-
-	// Second pass: fill output using sort-merge with ref & alt (if provided)
-	R_xlen_t i = 0, j = 0;
-	while (i < n0)
+	// multiple threads are only used for reading allele; use fewer threads if
+	//     the variants are in a few chunks
+	if (!use_allele || !fn || (n1 <= 0)) num_thread = 1;
+	if (num_thread > 1)
 	{
-		int v0 = p0[k0[i]];
-		// advance j past values smaller than v0
-		while ((j < n1) && (p1[k1[j]] < v0)) j++;
-		// find the run of equal values on the right side
-		R_xlen_t j_start = j;
-		R_xlen_t j_end = j;
-		if (j < n1 && p1[k1[j]] == v0)
+		const C_Int32 n = (pm.i1[n1-1] - pm.i1[0]) /
+			CPositionCache::CHUNK_SIZE + 1;
+		if (num_thread > n) num_thread = n;
+		if (num_thread > n1) num_thread = n1;
+	}
+	CThreadNodes nodes(GDS_R_SEXP2Obj(node, TRUE), "allele", fn, num_thread);
+	pm.Split(n0, n1, nodes.NumThread());
+	nodes.Run(TFindMatch<TIndex0, TIndex1>::Proc, &pm);
+
+	if (need_i2)
+	{
+		// combine the output of the threads
+		R_xlen_t n = 0;
+		for (size_t t=0; t < pm.part.size(); t++)
 		{
-			while ((j_end < n1) && (p1[k1[j_end]] == v0))
-				j_end ++;
-			if (use_allele && (j_start < j_end))
-			{
-				// read allele data from the GDS file
-				R_xlen_t n_allele = j_end - j_start;
-				if (n_allele > allele_vec.size()) allele_vec.resize(n_allele);
-				// reset allele flag vector
-				const int st = i1[k1[j_start]];
-				R_xlen_t n = i1[k1[j_end-1]] - st + 1;
-				if (n <= 0)
-					throw ErrSeqArray("SEQ_FindMatchIndex: invalid variant index range.");
-				if (n > allele_flag_vec.size()) allele_flag_vec.resize(n);
-				memset(&allele_flag_vec[0], 0, sizeof(C_BOOL)*n);
-				int last = -1;  // used for checking
-				for (R_xlen_t jj = j_start; jj < j_end; jj++)
-				{
-					int ii = i1[k1[jj]] - st;
-					if (ii <= last)
-						throw ErrSeqArray("SEQ_FindMatchIndex: allele index not increasing.");
-					last = ii;
-					allele_flag_vec[ii] = TRUE;
-				}
-				// read
-				const C_Int32 start = st-1, length = n;
-				const C_BOOL *sel = &allele_flag_vec[0];
-				GDS_Array_ReadDataEx(node_allele, &start, &length, &sel,
-					&allele_vec[0], svStrUTF8);
-			}
+			const int *s = pm.oi2 + pm.part[t].j;
+			for (R_xlen_t k=0; k < pm.part[t].n_i2; k++)
+				pm.oi2[n++] = s[k];
 		}
-		// emit cross-product for all left entries with this position
-		while ((i < n0) && (p0[k0[i]] == v0))
-		{
-			if (j_start < j_end)
-			{
-				if (use_allele)
-				{
-					// check: (is.na(ref) | ref==r) & (is.na(alt) | alt==a)
-					const R_xlen_t k0_i = k0[i];
-					SEXP ref_s = STRING_ELT(ref0, k0_i);
-					SEXP alt_s = STRING_ELT(alt0, k0_i);
-					const bool ref_is_na = (ref_s == NA_STRING);
-					const bool alt_is_na = (alt_s == NA_STRING);
-					const char *ref = ref_is_na ? "" : CHAR(ref_s);
-					const char *alt = alt_is_na ? "" : CHAR(alt_s);
-					const int i1_k1_j_start = i1[k1[j_start]];
-					int found = NA_INTEGER;
-					for (R_xlen_t jj = j_start; jj < j_end; jj++)
-					{
-						const string &al = allele_vec[jj - j_start];
-						// parse "ref,alt" from GDS allele string
-						size_t cp = al.find(',');
-						bool ref_ok = ref_is_na ||
-							(cp != string::npos ? (al.compare(0, cp, ref) == 0) : (al == ref));
-						if (!ref_ok) continue;
-						bool alt_ok = alt_is_na ||
-							(cp != string::npos ? (strcmp(alt, al.c_str()+cp+1) == 0) : false);
-						if (alt_ok)
-						{
-							const int i1_index = i1[k1[jj]];
-							if (found < 0) found = i1_index;
-							if (need_i2 && allele_flag_vec[i1_index - i1_k1_j_start])
-							{
-								allele_flag_vec[i1_index - i1_k1_j_start] = 0;  // mark as used
-								oi2[oi2_index++] = i1_index;
-							}
-						}
-					}
-					oi1[i] = found;
-				} else {
-					// no allele check: all entries match
-					// use the first one as the representative
-					const int i1_k1_j_start = i1[k1[j_start]];
-					oi1[i] = i1_k1_j_start;
-					// fill out_i2 once for this position group
-					if (need_i2)
-					{
-						for (R_xlen_t jj = j_start; jj < j_end; jj++)
-							oi2[oi2_index++] = i1[k1[jj]];
-					}
-					// set oi1 for remaining left entries at this position
-					i++;
-					while ((i < n0) && (p0[k0[i]] == v0))
-					{
-						oi1[i] = i1_k1_j_start;
-						i++;
-					}
-					break;
-				}
-			} else {
-				// not found: output NA for right index
-				oi1[i] = NA_INTEGER;
-			}
-			i++;
-		}
+		for (; n < n1; n++) pm.oi2[n] = NA_INTEGER;
 	}
 
 	UNPROTECT(3);
@@ -1419,10 +1485,15 @@ extern "C"
 /// ord1: order indices for pos1 (1-based, from R's order()), or NULL if pos1
 ///     is in ascending order
 /// multi_pos: whether to return multiple matches for the same position
+/// filename: the name of the GDS file to be opened again by the additional
+///     threads, or NULL for one thread
 COREARRAY_DLL_EXPORT SEXP SEQ_FindMatchIndex(SEXP pos0,
 	SEXP ref0, SEXP alt0, SEXP ord0, SEXP pos1, SEXP idx1, SEXP ord1,
-	SEXP node, SEXP multi_pos)
+	SEXP node, SEXP multi_pos, SEXP filename, SEXP num_thread)
 {
+	const char *fn = Rf_isNull(filename) ? NULL :
+		CHAR(STRING_ELT(filename, 0));
+	const int nt = Rf_asInteger(num_thread);
 	const bool need_i2 = Rf_asLogical(multi_pos) != FALSE;  // TRUE or NA
 	const bool sorted0 = Rf_isNull(ord0), sorted1 = Rf_isNull(ord1);
 	const R_xlen_t n0 = sorted0 ? XLENGTH(pos0) : XLENGTH(ord0);
@@ -1434,16 +1505,16 @@ COREARRAY_DLL_EXPORT SEXP SEQ_FindMatchIndex(SEXP pos0,
 
 		if (sorted0 && sorted1)
 			rv_ans = find_match_index(pos0, ref0, alt0, ord0, ks, n0, pos1,
-				idx1, ks, node, need_i2);
+				idx1, ks, node, need_i2, fn, nt);
 		else if (sorted0)
 			rv_ans = find_match_index(pos0, ref0, alt0, ord0, ks, n0, pos1,
-				idx1, k1, node, need_i2);
+				idx1, k1, node, need_i2, fn, nt);
 		else if (sorted1)
 			rv_ans = find_match_index(pos0, ref0, alt0, ord0, k0, n0, pos1,
-				idx1, ks, node, need_i2);
+				idx1, ks, node, need_i2, fn, nt);
 		else
 			rv_ans = find_match_index(pos0, ref0, alt0, ord0, k0, n0, pos1,
-				idx1, k1, node, need_i2);
+				idx1, k1, node, need_i2, fn, nt);
 
 	COREARRAY_CATCH
 }

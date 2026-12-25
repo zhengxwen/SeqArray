@@ -1388,36 +1388,56 @@ COREARRAY_DLL_EXPORT SEXP SEQ_ResetChrom(SEXP gdsfile)
 /// find the variants on a chromosome with a position in 'pos' (in ascending
 ///     order without NA), only the variants in the current filter if
 ///     intersect=TRUE; the positions are read piece by piece. Return a list of
-///     the positions and the variant indices (starting from 1) in file order
+///     the positions and the variant indices (starting from 1) in file order.
+///     The positions are read with multiple threads if num_thread > 1 and
+///     'fn' (the name of the GDS file to be opened again) is not NULL
 COREARRAY_DLL_EXPORT SEXP SEQ_FindPosition(SEXP gdsfile, SEXP chrom, SEXP pos,
-	SEXP intersect)
+	SEXP intersect, SEXP fn, SEXP num_thread)
 {
+	const int nthread = Rf_isNull(fn) ? 1 : Rf_asInteger(num_thread);
 	COREARRAY_TRY
 		CFileInfo &File = GetFileInfo(gdsfile);
 		const C_BOOL *sel = NULL;
 		if (Rf_asLogical(intersect) == TRUE)
 			sel = File.Selection().pVariant();
-		vector<int> idx, bp;
+		// the output of each thread
+		vector< vector<int> > idx(1), bp(1);
 		CChromIndex &Chrom = File.Chromosome();
 		map<string, CChromIndex::TRangeList>::iterator it =
 			Chrom.Map.find(CHAR(STRING_ELT(chrom, 0)));
 		if ((it != Chrom.Map.end()) && (XLENGTH(pos) > 0))
 		{
 			CPositionCache &Cache = File.PositionCache();
-			vector<CChromIndex::TRange>::const_iterator p;
-			for (p=it->second.begin(); p != it->second.end(); p++)
+			if (nthread > 1)
 			{
-				Cache.FindMatch(p->Start, p->Start + p->Length, INTEGER(pos),
-					XLENGTH(pos), sel, idx, bp);
+				Cache.FindMatchThread(it->second, INTEGER(pos), XLENGTH(pos),
+					sel, CHAR(STRING_ELT(fn, 0)), nthread, idx, bp);
+			} else {
+				vector<CChromIndex::TRange>::const_iterator p;
+				for (p=it->second.begin(); p != it->second.end(); p++)
+				{
+					Cache.FindMatch(p->Start, p->Start + p->Length, INTEGER(pos),
+						XLENGTH(pos), sel, idx[0], bp[0]);
+				}
 			}
 		}
+		size_t n = 0;
+		for (size_t i=0; i < idx.size(); i++) n += idx[i].size();
 		rv_ans = PROTECT(NEW_LIST(2));
-		SEXP v = NEW_INTEGER(bp.size());
-		SET_ELEMENT(rv_ans, 0, v);
-		if (!bp.empty()) memcpy(INTEGER(v), &bp[0], sizeof(int)*bp.size());
-		v = NEW_INTEGER(idx.size());
-		SET_ELEMENT(rv_ans, 1, v);
-		if (!idx.empty()) memcpy(INTEGER(v), &idx[0], sizeof(int)*idx.size());
+		for (int k=0; k < 2; k++)
+		{
+			vector< vector<int> > &src = (k == 0) ? bp : idx;
+			SEXP v = NEW_INTEGER(n);
+			SET_ELEMENT(rv_ans, k, v);
+			int *s = INTEGER(v);
+			for (size_t i=0; i < src.size(); i++)
+			{
+				if (src[i].empty()) continue;
+				memcpy(s, &src[i][0], sizeof(int)*src[i].size());
+				s += src[i].size();
+				vector<int>().swap(src[i]);
+			}
+		}
 		UNPROTECT(1);
 	COREARRAY_CATCH
 }
@@ -1854,7 +1874,8 @@ COREARRAY_DLL_EXPORT void R_init_SeqArray(DllInfo *info)
 	extern SEXP SEQ_MergeFormat(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 	extern SEXP SEQ_BApply_Variant(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 	extern SEXP SEQ_Unit_SlidingWindows(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
-	extern SEXP SEQ_FindMatchIndex(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
+	extern SEXP SEQ_FindMatchIndex(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP,
+		SEXP, SEXP);
 
 	extern SEXP SEQ_bgzip_create(SEXP);
 	extern SEXP SEQ_bgzip_is(SEXP);
@@ -1957,11 +1978,11 @@ COREARRAY_DLL_EXPORT void R_init_SeqArray(DllInfo *info)
 		CALL(SEQ_GetData, 6),               CALL(SEQ_ListVarData, 2),
 		CALL(SEQ_Apply_Sample, 7),          CALL(SEQ_Apply_Variant, 7),
 		CALL(SEQ_BApply_Variant, 7),        CALL(SEQ_Unit_SlidingWindows, 7),
-		CALL(SEQ_FindMatchIndex, 9),
+		CALL(SEQ_FindMatchIndex, 11),
 
 		CALL(SEQ_ConvBED2GDS, 6),
 		CALL(SEQ_SelectFlag, 2),            CALL(SEQ_ResetChrom, 1),
-		CALL(SEQ_ResetPosition, 1),         CALL(SEQ_FindPosition, 4),
+		CALL(SEQ_ResetPosition, 1),         CALL(SEQ_FindPosition, 6),
 
 		CALL(SEQ_SetProcess, 3),            CALL(SEQ_SetProcessBlock, 2),
 		CALL(SEQ_AppendFill, 3),

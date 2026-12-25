@@ -29,7 +29,7 @@ seqResetFilter(object, sample=TRUE, variant=TRUE, verbose=TRUE)
 seqSetFilterChrom(object, include=NULL, is.num=NA, from.bp=NULL, to.bp=NULL,
     intersect=FALSE, verbose=TRUE)
 seqSetFilterPos(object, chr, pos, ref=NULL, alt=NULL, intersect=FALSE,
-    multi.pos=TRUE, ret.idx=FALSE, verbose=TRUE)
+    multi.pos=TRUE, ret.idx=FALSE, num.thread=1L, verbose=TRUE)
 seqSetFilterAnnotID(object, id, ret.idx=FALSE, verbose=TRUE)
 seqFilterPush(object)  # store the current filter
 seqFilterPop(object)   # restore the last filter
@@ -90,6 +90,8 @@ seqFilterPop(object)   # restore the last filter
         match any alternative allele. Must be used together with \code{ref}}
     \item{multi.pos}{\code{FALSE}, use the first matched position;
         \code{TRUE}, allow multiple variants at the same position}
+    \item{num.thread}{the number of threads used for reading the positions
+        and alleles, \code{1L} by default; see details}
     \item{id}{a character vector for RS IDs (stored in \code{"annotation/id"})}
     \item{warn}{if \code{TRUE}, show a warning when the input \code{sample.sel}
         or \code{variant.sel} is not ordered as the GDS file or there is any
@@ -105,6 +107,13 @@ as \code{include}. A trio of \code{include}, \code{from.bp} and \code{to.bp}
 indicates a region on human genomes. \code{NA} in \code{from.bp} is treated
 as 0, and \code{NA} in \code{to.bp} is treated as the maximum of integer
 (2^31 - 1).
+
+    In \code{seqSetFilterPos()} with \code{num.thread > 1}, each additional
+thread opens the same GDS file again and needs additional memory (e.g., about
+8MB for LZMA compression). The result does not depend on the number of threads.
+One thread is used with a warning, when the file is not opened read-only, or is
+not a local file (e.g., a remote file). Fewer threads are used if there are not
+enough variants to be read (131,072 for each thread).
 }
 \value{
     If \code{ret.idx=TRUE}, \code{seqSetFilter()} returns a list with two

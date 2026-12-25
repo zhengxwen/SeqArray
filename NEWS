@@ -7,6 +7,10 @@ NEW FEATURES
       the indexing of the variables cached by `seqGetData()`, e.g., after
       reading each of many annotation variables once
 
+    o new argument 'num.thread' in `seqSetFilterPos()`: read the positions and
+      alleles with multiple threads, each of which has its own handle of the
+      GDS file; 1 by default
+
 UTILITIES
 
     o `seqSetFilterPos()` reads the positions once and piece by piece instead

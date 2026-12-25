@@ -430,6 +430,41 @@ private:
 };
 
 
+/// The GDS node 'path' for reading with multiple threads: a GDS node should
+///     not be read by two threads at the same time, so each additional thread
+///     has its own handle of the same file, with its own nodes and decoders
+class COREARRAY_DLL_LOCAL CThreadNodes
+{
+public:
+	/// the function called by the i-th thread with its own GDS node, it should
+	///     not call any R function which allocates memory or gives an error
+	typedef void (*TProc)(PdAbstractArray node, int i, void *param);
+
+	/// constructor, called by the main thread; 'node' is used by the main
+	///     thread, and the file 'fn' is opened (read-only) for the others;
+	///     fewer threads are used if the file can not be opened again
+	CThreadNodes(PdAbstractArray node, const char *path, const char *fn,
+		int num_thread);
+	/// destructor, close the additional file handles
+	~CThreadNodes();
+	/// the number of threads including the main thread
+	inline int NumThread() const { return _Nodes.size(); }
+	/// call proc(node, i, param) for i = 0, .., NumThread()-1, and wait for
+	///     all of the threads; the first error is thrown after they finish
+	void Run(TProc proc, void *param);
+
+private:
+	vector<PdGDSFile> _Files;        ///< the additional file handles
+	vector<PdAbstractArray> _Nodes;  ///< the GDS node of each thread
+	TProc _Proc;    ///< used in Run()
+	void *_Param;   ///< used in Run()
+	static void ThreadProc(PdThread, int i, void *ptr);
+	// not copyable
+	CThreadNodes(const CThreadNodes &);
+	CThreadNodes &operator= (const CThreadNodes &);
+};
+
+
 /// The positions of consecutive variants cached in a sliding window, instead
 ///     of loading the positions of all variants into memory; it is efficient
 ///     when the variant index increases, since the GDS node is read forward
@@ -465,11 +500,23 @@ public:
 	///     [start, end) is skipped in the same way as in FindInRange()
 	void FindMatch(C_Int32 start, C_Int32 end, const int q[], size_t nq,
 		const C_BOOL *sel, vector<int> &idx, vector<int> &pos);
+	/// the same as calling FindMatch() for each of the runs in 'rng' with up to
+	///     'num_thread' threads, 'fn' is the file name; the output of the i-th
+	///     thread is appended to idx[i] and pos[i], in the order of variants
+	void FindMatchThread(const CChromIndex::TRangeList &rng, const int q[],
+		size_t nq, const C_BOOL *sel, const char *fn, int num_thread,
+		vector< vector<int> > &idx, vector< vector<int> > &pos);
+	/// the number of variants in a chunk
+	static const C_Int32 CHUNK_SIZE;
 
 private:
 	/// the minimum and maximum positions of variants in [start, End), and
 	///     whether the positions are in ascending order
 	struct TMinMax { C_Int32 End, Min, Max; bool Sorted; };
+	/// the variants in [Start, End) to be read by a thread
+	struct TPiece { C_Int32 Start, End; TMinMax MM; };
+	/// the parameters and output of the threads in FindMatchThread()
+	struct TMatchParam;
 
 	PdAbstractArray _Node;    ///< the GDS node 'position'
 	C_Int32 _NumVariant;      ///< the total number of variants
@@ -483,6 +530,14 @@ private:
 	const C_Int32 *Positions(C_Int32 st, C_Int32 ed);
 	/// return the minimum and maximum positions of variants in [st, ed)
 	const TMinMax &MinMax(C_Int32 st, C_Int32 ed);
+	/// get the minimum and maximum of p[0], .., p[ed-st-1]
+	static void GetMinMax(const C_Int32 *p, C_Int32 st, C_Int32 ed, TMinMax &v);
+	/// FindMatch() for the positions 'p' of the variants in [st, ed)
+	static void MatchPiece(const C_Int32 *p, C_Int32 st, C_Int32 ed,
+		const TMinMax &mm, const int *q, const int *qe, const C_BOOL *sel,
+		vector<int> &idx, vector<int> &pos);
+	/// the function called by each thread in FindMatchThread()
+	static void MatchThread(PdAbstractArray node, int i, void *param);
 };
 
 

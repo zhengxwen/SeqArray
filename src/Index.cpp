@@ -1093,10 +1093,58 @@ void TVarMap::get_obj(CFileInfo &file, const string &varnm)
 	IsBit1 = (strcmp(classname, "dBit1") == 0);
 }
 
+// CThreadNodes
+
+CThreadNodes::CThreadNodes(PdAbstractArray node, const char *path,
+	const char *fn, int num_thread)
+{
+	_Proc = NULL; _Param = NULL;
+	if (num_thread < 1) num_thread = 1;
+	_Files.reserve(num_thread);
+	_Nodes.reserve(num_thread);
+	_Nodes.push_back(node);
+	const C_Int64 n = GDS_Array_GetTotalCount(node);
+	while (fn && (NumThread() < num_thread))
+	{
+		try {
+			PdGDSFile f = GDS_File_Open(fn, TRUE, FALSE, FALSE);
+			_Files.push_back(f);
+			PdAbstractArray obj = GDS_Node_Path(GDS_File_Root(f), path, FALSE);
+			if (!obj || (GDS_Array_GetTotalCount(obj) != n)) break;
+			_Nodes.push_back(obj);
+		}
+		catch (...) { break; }  // e.g., too many open files
+	}
+}
+
+CThreadNodes::~CThreadNodes()
+{
+	for (size_t i=0; i < _Files.size(); i++)
+	{
+		try { GDS_File_Close(_Files[i]); } catch (...) { }
+	}
+}
+
+void CThreadNodes::ThreadProc(PdThread, int i, void *ptr)
+{
+	CThreadNodes &obj = *(CThreadNodes*)ptr;
+	(*obj._Proc)(obj._Nodes[i], i, obj._Param);
+}
+
+void CThreadNodes::Run(TProc proc, void *param)
+{
+	_Proc = proc; _Param = param;
+	// it waits for all threads, and then throws the first error
+	GDS_Parallel_RunThreads(ThreadProc, this, NumThread());
+}
+
+
 // CPositionCache
 
 /// the maximum number of positions in CPositionCache
 static const C_Int32 POS_CACHE_SIZE = 65536*2;
+
+const C_Int32 CPositionCache::CHUNK_SIZE = POS_CACHE_SIZE;
 
 CPositionCache::CPositionCache()
 {
@@ -1205,32 +1253,113 @@ void CPositionCache::FindMatch(C_Int32 start, C_Int32 end, const int q[],
 			const int *k = std::lower_bound(q, qe, mm.Min);
 			if ((k < qe) && (*k <= mm.Max))
 			{
-				const C_Int32 *p = Positions(start, ed), *pe = p + (ed - start);
-				if (mm.Sorted)
-				{
-					// move forward along the positions and the query positions
-					for (C_Int32 i=start; p < pe; p++, i++)
-					{
-						while ((k < qe) && (*k < *p)) k++;
-						if (k >= qe) break;
-						if ((*k == *p) && (!sel || sel[i]))
-						{
-							idx.push_back(i + 1); pos.push_back(*p);
-						}
-					}
-				} else {
-					for (C_Int32 i=start; p < pe; p++, i++)
-					{
-						if ((!sel || sel[i]) && std::binary_search(k, qe, *p))
-						{
-							idx.push_back(i + 1); pos.push_back(*p);
-						}
-					}
-				}
+				MatchPiece(Positions(start, ed), start, ed, mm, k, qe, sel,
+					idx, pos);
 			}
 		}
 		start = ed;
 	}
+}
+
+void CPositionCache::MatchPiece(const C_Int32 *p, C_Int32 st, C_Int32 ed,
+	const TMinMax &mm, const int *q, const int *qe, const C_BOOL *sel,
+	vector<int> &idx, vector<int> &pos)
+{
+	const C_Int32 *const pe = p + (ed - st);
+	if (mm.Sorted)
+	{
+		// move forward along the positions and the query positions
+		for (C_Int32 i=st; p < pe; p++, i++)
+		{
+			while ((q < qe) && (*q < *p)) q++;
+			if (q >= qe) break;
+			if ((*q == *p) && (!sel || sel[i]))
+			{
+				idx.push_back(i + 1); pos.push_back(*p);
+			}
+		}
+	} else {
+		for (C_Int32 i=st; p < pe; p++, i++)
+		{
+			if ((!sel || sel[i]) && std::binary_search(q, qe, *p))
+			{
+				idx.push_back(i + 1); pos.push_back(*p);
+			}
+		}
+	}
+}
+
+struct CPositionCache::TMatchParam
+{
+	const int *q, *qe;      ///< the query positions
+	const C_BOOL *sel;      ///< the selection of variants, or NULL
+	int nthread;            ///< the number of threads
+	vector<TPiece> pieces;  ///< the pieces to be read
+	vector< vector<int> > *idx, *pos;  ///< the output of each thread
+};
+
+void CPositionCache::MatchThread(PdAbstractArray node, int i, void *param)
+{
+	TMatchParam &pm = *(TMatchParam*)param;
+	const C_Int64 n = pm.pieces.size();
+	vector<C_Int32> buf(POS_CACHE_SIZE);
+	for (C_Int64 k=n*i/pm.nthread, ke=n*(i+1)/pm.nthread; k < ke; k++)
+	{
+		TPiece &v = pm.pieces[k];
+		C_Int32 st = v.Start, len = v.End - v.Start;
+		GDS_Array_ReadData(node, &st, &len, &buf[0], svInt32);
+		if (v.MM.End != v.End)
+			GetMinMax(&buf[0], v.Start, v.End, v.MM);
+		const int *q = std::lower_bound(pm.q, pm.qe, v.MM.Min);
+		if ((q < pm.qe) && (*q <= v.MM.Max))
+		{
+			MatchPiece(&buf[0], v.Start, v.End, v.MM, q, pm.qe, pm.sel,
+				(*pm.idx)[i], (*pm.pos)[i]);
+		}
+	}
+}
+
+void CPositionCache::FindMatchThread(const CChromIndex::TRangeList &rng,
+	const int q[], size_t nq, const C_BOOL *sel, const char *fn,
+	int num_thread, vector< vector<int> > &idx, vector< vector<int> > &pos)
+{
+	TMatchParam pm;
+	pm.q = q; pm.qe = q + nq; pm.sel = sel;
+	pm.idx = &idx; pm.pos = &pos;
+	// the pieces which can not be skipped, in the same way as in FindMatch()
+	for (size_t i=0; i < rng.size(); i++)
+	{
+		C_Int32 start = rng[i].Start;
+		const C_Int32 end = start + rng[i].Length;
+		while (start < end)
+		{
+			const C_Int32 cst = (start / POS_CACHE_SIZE) * POS_CACHE_SIZE;
+			TPiece v;
+			v.Start = start;
+			v.End = (end - cst > POS_CACHE_SIZE) ? (cst + POS_CACHE_SIZE) : end;
+			start = v.End;
+			if (sel && (VEC_BOOL_FIND_TRUE(sel + v.Start, sel + v.End) >=
+				sel + v.End)) continue;
+			v.MM.End = 0;  // unknown
+			map<C_Int32, TMinMax>::const_iterator it = _MinMax.find(v.Start);
+			if ((it != _MinMax.end()) && (it->second.End == v.End))
+			{
+				v.MM = it->second;
+				const int *k = std::lower_bound(pm.q, pm.qe, v.MM.Min);
+				if ((k >= pm.qe) || (*k > v.MM.Max)) continue;
+			}
+			pm.pieces.push_back(v);
+		}
+	}
+	// at least one piece for each thread
+	const int n = pm.pieces.size();
+	CThreadNodes nodes(_Node, "position", fn, (num_thread < n) ? num_thread : n);
+	pm.nthread = nodes.NumThread();
+	idx.resize(pm.nthread); pos.resize(pm.nthread);
+	nodes.Run(MatchThread, &pm);
+	// keep the minimum and maximum positions
+	for (int i=0; i < n; i++)
+		_MinMax[pm.pieces[i].Start] = pm.pieces[i].MM;
 }
 
 void CPositionCache::Load(C_Int32 st, C_Int32 ed)
@@ -1281,18 +1410,23 @@ const CPositionCache::TMinMax &CPositionCache::MinMax(C_Int32 st, C_Int32 ed)
 	if (v.End != ed)
 	{
 		v.End = 0;  // invalid in case of a failure in reading
-		const C_Int32 *p = Positions(st, ed);
-		C_Int32 v1 = p[0], v2 = p[0];
-		bool sorted = true;
-		for (C_Int32 i=1, n=ed-st; i < n; i++)
-		{
-			if (p[i] < v1) v1 = p[i];
-			if (p[i] > v2) v2 = p[i];
-			if (p[i] < p[i-1]) sorted = false;
-		}
-		v.Min = v1; v.Max = v2; v.Sorted = sorted; v.End = ed;
+		GetMinMax(Positions(st, ed), st, ed, v);
 	}
 	return v;
+}
+
+void CPositionCache::GetMinMax(const C_Int32 *p, C_Int32 st, C_Int32 ed,
+	TMinMax &v)
+{
+	C_Int32 v1 = p[0], v2 = p[0];
+	bool sorted = true;
+	for (C_Int32 i=1, n=ed-st; i < n; i++)
+	{
+		if (p[i] < v1) v1 = p[i];
+		if (p[i] > v2) v2 = p[i];
+		if (p[i] < p[i-1]) sorted = false;
+	}
+	v.Min = v1; v.Max = v2; v.Sorted = sorted; v.End = ed;
 }
 
 
