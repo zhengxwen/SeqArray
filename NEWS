@@ -38,6 +38,22 @@ BUG FIXES
       of selected samples times the ploidy is at least 16: the allele indexes
       >= 256 were truncated, and the missing genotypes were returned as 255
 
+    o `seqUnitSlidingWindows(, dup.rm=FALSE)` returned no variant index in
+      any window
+
+    o `seqUnitSlidingWindows()` returned incorrect windows when the positions
+      on a chromosome are not in ascending order
+
+    o `seqUnitFilterCond()` failed with "missing value where TRUE/FALSE
+      needed", kept the variant, or returned NA in the variant indices, when
+      there is a variant without any genotype: the variant is excluded if MAF
+      or MAC is checked, as in `seqSetFilterCond()`; and `minsize` was ignored
+      if no variant is excluded
+
+    o `seqUnitSetDiff(ut1, ut2)` only removed the variants in the first unit
+      of `ut2` with the same name, e.g., "chr1" in the units of
+      `seqUnitSlidingWindows()`, and failed if the units have no name
+
 
 CHANGES IN VERSION 1.55.1
 -------------------------
@@ -60,7 +76,6 @@ BUG FIXES
 
     o `seqSetFilter(, sample.sel=, action="intersect")` selected incorrect
       samples when `sample.sel` is a RAW vector
-
 
     o `seqCheck()` reported "Invalid dimension" for every variable-length
       INFO field (e.g., Number=A, R or .), since the data length was compared

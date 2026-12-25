@@ -75,37 +75,37 @@ seqUnitFilterCond <- function(gdsfile, units, maf=NaN, mac=1L, missing.rate=NaN,
     # check ... <= missing.rate
     if (!is.na(missing.rate))
         sel <- sel & (v$miss <= missing.rate)
+    # exclude the variant if MAF or MAC is NA (i.e., no genotype), which is the
+    #   same as seqSetFilterCond()
+    sel[is.na(sel)] <- FALSE
     if (all(sel))
     {
-        if (verbose) cat("No variant excluded!")
-        return(units)
+        if (verbose) .cat("No variant excluded!")
     } else {
         if (verbose)
         {
             n <- length(sel) - sum(sel)
             .cat("Excluding ", .pretty(n), " variant", .plural(n), " ...")
         }
+        # global sel according to all variants
+        x <- rep(FALSE, .dim(gdsfile)[3L])
+        x[seqGetData(gdsfile, "$variant_index")] <- sel
+        sel <- x
+        # for each unit
+        units$index <- lapply(units$index, function(ii) {
+            s <- sel[ii]
+            if (all(s, na.rm=TRUE)) return(ii)
+            ii[s]
+        })
     }
 
-    # global sel according to all variants
-    x <- rep(FALSE, .dim(gdsfile)[3L])
-    x[seqGetData(gdsfile, "$variant_index")] <- sel
-    sel <- x
-
-    # for each unit
-    idx <- lapply(units$index, function(ii) {
-        s <- sel[ii]
-        if (all(s, na.rm=TRUE)) return(ii)
-        ii[s]
-    })
-    units$index <- idx
     # check unit size
-    x <- lengths(idx) >= minsize
+    x <- lengths(units$index) >= minsize
     if (!all(x))
     {
         if (verbose)
         {
-            n <- length(idx) - sum(x)
+            n <- length(x) - sum(x)
             .cat("Remove ", .pretty(n), " unit", .plural(n))
         }
         units <- seqUnitSubset(units, x)
@@ -145,7 +145,7 @@ seqUnitSlidingWindows <- function(gdsfile, win.size=5000L, win.shift=2500L,
         seqSetFilterChrom(gdsfile, include=chr, intersect=TRUE, verbose=FALSE)
         idx <- which(seqGetFilter(gdsfile)$variant.sel)
         pos <- seqGetData(gdsfile, "position")
-        if (!is.unsorted(pos) || pos[1L]>pos[length(pos)])
+        if (!isFALSE(is.unsorted(pos)))
         {
             i <- order(pos)
             pos <- pos[i]; idx <- idx[i]
@@ -262,12 +262,27 @@ seqUnitSetDiff <- function(ut1, ut2, drop=TRUE)
     stopifnot(inherits(ut1, "SeqUnitListClass"))
     stopifnot(inherits(ut2, "SeqUnitListClass"))
     stopifnot(is.logical(drop), length(drop)==1L)
-    # setdiff
-    for (i in seq_along(ut1$index))
+    # the units of ut1 and ut2 with the same name (a name can be used by more
+    #   than one unit, e.g., "chr1" in the units of sliding windows), or all
+    #   units if there is no name
+    idx <- ut1$index
+    nm1 <- names(idx); nm2 <- names(ut2$index)
+    if (is.null(nm1) || is.null(nm2))
+        nm1 <- nm2 <- ""
+    i1 <- split(seq_along(idx), rep_len(nm1, length(idx)))
+    i2 <- split(seq_along(ut2$index), rep_len(nm2, length(ut2$index)))
+    i2 <- i2[match(names(i1), names(i2))]
+    # setdiff, using a flag for each variant
+    flag <- logical(max(0L, unlist(idx), unlist(ut2$index)))
+    for (k in seq_along(i1))
     {
-        nm <- names(ut1$index)[i]
-        ut1$index[[i]] <- setdiff(ut1$index[[i]], ut2$index[[nm]])
+        v <- unlist(ut2$index[i2[[k]]], use.names=FALSE)
+        if (length(v) <= 0L) next
+        flag[v] <- TRUE
+        for (i in i1[[k]]) idx[[i]] <- idx[[i]][!flag[idx[[i]]]]
+        flag[v] <- FALSE
     }
+    ut1$index <- idx
     # drop empty units
     if (isTRUE(drop))
     {

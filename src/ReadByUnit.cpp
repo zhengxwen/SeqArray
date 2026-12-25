@@ -102,7 +102,10 @@ COREARRAY_DLL_EXPORT SEXP SEQ_Unit_SlidingWindows(SEXP Pos, SEXP Idx,
 			}
 		} else {
 			INTEGER(rv_st)[num] = w_start;
-			SET_ELEMENT(rv_lst, num, NEW_INTEGER(0));
+			SEXP v = NEW_INTEGER(i - i2);
+			if (i > i2)
+				memcpy(INTEGER(v), tmp, sizeof(int)*(i - i2));
+			SET_ELEMENT(rv_lst, num, v);
 			num++;
 		}
 		w_start += winshift;

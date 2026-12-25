@@ -22,9 +22,20 @@ seqUnitSetDiff(ut1, ut2, drop=TRUE)
     \item{i}{a numeric or logical vector for indices specifying elements}
     \item{ut1}{a \code{SeqUnitListClass} object}
     \item{ut2}{a \code{SeqUnitListClass} object, whose variant indices will
-        be removed from \code{ut1}}
+        be removed from \code{ut1}, see details}
     \item{drop}{if \code{TRUE}, remove units that become empty after the
         set difference operation}
+}
+\details{
+    \code{seqUnitSetDiff()}: if the units in both \code{ut1} and \code{ut2}
+have names (i.e., \code{names(ut1$index)} and \code{names(ut2$index)}, e.g.,
+gene names), the variants of a unit in \code{ut1} are removed if they are in
+any unit of \code{ut2} with the same name; otherwise, the variants in any unit
+of \code{ut2} are removed. The units from \code{\link{seqUnitSlidingWindows}}
+are named by chromosomes (e.g., "chr1"), so if both \code{ut1} and \code{ut2}
+are from \code{seqUnitSlidingWindows()}, all variants in \code{ut2} are removed
+from \code{ut1}; but if \code{ut1} is from \code{seqUnitSlidingWindows()} and
+\code{ut2} is named by genes, no variant is removed since no name is shared.
 }
 \value{
     The variant unit of \code{SeqUnitListClass}.
