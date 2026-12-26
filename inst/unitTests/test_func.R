@@ -535,3 +535,46 @@ test.apply_ref_alt_numallele <- function()
 }
 
 
+test.file_split <- function()
+{
+	# each variant should be assigned to exactly one process
+	for (n in c(2:60, 199L, 1000L, 4097L))
+	{
+		for (p in 2:min(n, 16L))
+		{
+			for (st in c(1L, 8L, 1000L, 200001L))
+			{
+				v <- SeqArray:::.file_split(n, p, st)
+				i <- unlist(mapply(function(s, k) s + seq_len(k) - 1, v[[1L]],
+					v[[2L]], SIMPLIFY=FALSE))
+				msg <- sprintf("count=%d, pnum=%d, start=%d", n, p, st)
+				checkEquals(i, seq.int(st, length.out=n), msg)
+				# the start of an empty part is also within the range
+				checkTrue(all(v[[1L]] >= st & v[[1L]] < st + n), msg)
+			}
+		}
+	}
+}
+
+
+test.vcf_parallel_start <- function()
+{
+	# import part of the VCF file, serial vs parallel
+	vcf.fn <- seqExampleFileName("vcf")
+	fn <- c(tempfile(fileext=".gds"), tempfile(fileext=".gds"))
+	on.exit(unlink(fn))
+	# start, count, # of processes; the last one has an empty part
+	for (v in list(c(8L, 29L, 6L), c(1001L, 100L, 2L), c(1344L, 5L, 2L)))
+	{
+		d <- lapply(1:2, function(i)
+		{
+			seqVCF2GDS(vcf.fn, fn[i], storage.option="ZIP_RA", start=v[1L],
+				count=v[2L], parallel=if (i == 1L) FALSE else v[3L], verbose=FALSE)
+			f <- seqOpen(fn[i])
+			on.exit(seqClose(f))
+			seqGetData(f, c("variant.id", "position", "allele", "genotype"))
+		})
+		checkEquals(length(d[[1L]]$variant.id), v[2L])
+		checkIdentical(d[[1L]], d[[2L]], paste(v, collapse=", "))
+	}
+}

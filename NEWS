@@ -54,6 +54,10 @@ BUG FIXES
       of `ut2` with the same name, e.g., "chr1" in the units of
       `seqUnitSlidingWindows()`, and failed if the units have no name
 
+    o `seqVCF2GDS()` running in parallel with 'start' > 1 could miss a variant
+      without an error, if the variants are split between two processes at a
+      position with a rounding error, e.g., start=8, count=29 and 6 processes
+
 
 CHANGES IN VERSION 1.55.1
 -------------------------

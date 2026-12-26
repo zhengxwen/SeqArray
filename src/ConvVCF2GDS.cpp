@@ -1286,24 +1286,25 @@ COREARRAY_DLL_EXPORT SEXP SEQ_VCF_Split(SEXP start, SEXP count, SEXP pnum,
 	SET_ELEMENT(ans, 0, start_array);
 	SET_ELEMENT(ans, 1, count_array);
 
-	double cnt = Rf_asReal(count);
-	double scale = cnt / num;
-	double st = Rf_asReal(start);
-	const double st_end = st + cnt;  // the variant after the last one
+	const double st = Rf_asReal(start);
+	C_Int64 cnt = (C_Int64)Rf_asReal(count);
+	if (cnt < 0) cnt = 0;
+	// use integers and let each part begin where the previous one ends, so that
+	// no variant is lost or duplicated
+	C_Int64 pos = 0;  // the number of variants assigned to the previous parts
 	for (int i=0; i < num; i++)
 	{
-		double old_st = REAL(start_array)[i] = round(st);
-		st += scale;
-		C_Int64 n = (C_Int64)(round(st) - old_st);
-		if (n % multi)  // should be a multiple of 'multi'
+		C_Int64 end = cnt;
+		if (i < num-1)
 		{
-			int m = ((n / multi) + 1) * multi;
-			st += m - n;
-			n = m;
+			end = (cnt * (i+1) + num - 1) / num;
+			end = (end + multi - 1) / multi * multi;  // a multiple of 'multi'
+			if (end > cnt) end = cnt;
 		}
-		if ((old_st + n) > st_end)
-			n = round(st_end - old_st);
-		REAL(count_array)[i] = (n >= 0) ? n : 0;
+		// the start of an empty part is still within the range
+		REAL(start_array)[i] = st + ((pos < cnt || cnt == 0) ? pos : cnt-1);
+		REAL(count_array)[i] = end - pos;
+		pos = end;
 	}
 
 	UNPROTECT(3);
