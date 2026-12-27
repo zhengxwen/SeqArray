@@ -9,7 +9,7 @@ NEW FEATURES
 
     o new argument 'num.thread' in `seqSetFilterPos()`: read the positions and
       alleles with multiple threads, each of which has its own handle of the
-      GDS file; 1 by default
+      GDS file; 1 by default (requires gdsfmt >= v1.50.3)
 
 UTILITIES
 
@@ -57,6 +57,10 @@ BUG FIXES
     o `seqVCF2GDS()` running in parallel with 'start' > 1 could miss a variant
       without an error, if the variants are split between two processes at a
       position with a rounding error, e.g., start=8, count=29 and 6 processes
+
+    o `seqRecompress()` made the FORMAT variables stored as "vl_int" (e.g., AD
+      and DP from `seqVCF2GDS()`) unreadable with "Stream Read Error", unless
+      every value is between -64 and 63; it requires gdsfmt >= v1.50.3 now
 
 
 CHANGES IN VERSION 1.55.1
