@@ -70,6 +70,11 @@ BUG FIXES
       first variant even without GT (e.g., 1 from "DP"); it is taken from the
       first variant with GT in the first 1000 lines now
 
+    o `seqMerge()` failed with "factor level [n] is duplicated" when merging
+      the variants of the files with different descriptions of the same
+      FILTER ID (e.g., an empty one in one file); the first description not
+      empty is used now, with a warning if they are different (#68)
+
 
 CHANGES IN VERSION 1.55.1
 -------------------------

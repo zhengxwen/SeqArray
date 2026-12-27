@@ -602,7 +602,22 @@ seqMerge <- function(gds.fn, out.fn, storage.option="LZMA_RA",
             if (is.factor(a)) a <- as.character(a)
             v <- c(v, a)
         }
-        dp <- unique(dp)
+        # one description for each FILTER ID, the first one not empty, since
+        #   the files may have different descriptions of the same ID (#68)
+        ok <- !is.na(dp$Description) & nzchar(dp$Description)
+        s <- unique(dp[ok, ])
+        s <- unique(s$ID[duplicated(s$ID)])
+        if (length(s) > 0L)
+        {
+            warning("The descriptions of FILTER ", paste(sQuote(s),
+                collapse=", "), " are different among the files, ",
+                "and the first one is used.", immediate.=TRUE, call.=FALSE)
+        }
+        id <- unique(dp$ID)
+        i <- match(id, dp$ID[ok])
+        s <- ifelse(is.na(i), dp$Description[match(id, dp$ID)],
+            dp$Description[ok][i])
+        dp <- data.frame(ID=id, Description=s, stringsAsFactors=FALSE)
         if (is.factor(v) || is.character(v))
             v <- factor(v, dp$ID)
         n <- .AddVar(storage.option, varAnnot, "filter", v)

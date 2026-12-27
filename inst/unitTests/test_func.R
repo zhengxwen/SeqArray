@@ -657,3 +657,41 @@ test.vcf_no_gt <- function()
 
 	invisible()
 }
+
+
+test.merge_filter <- function()
+{
+	# merge the variants of the files with different descriptions of the same
+	#   FILTER ID (#68)
+	fn <- c(tempfile(fileext=".vcf"), tempfile(fileext=".vcf"),
+		tempfile(fileext=".vcf"))
+	gds.fn <- c(sub("vcf$", "gds", fn), tempfile(fileext=".gds"))
+	on.exit(unlink(c(fn, gds.fn)))
+	filter <- list(c("PASS", "q10"), c("LowQual", "PASS"), c("PASS", "LowQual"))
+	desc <- list(c(PASS="", q10="Quality below 10"),
+		c(PASS="All filters passed", LowQual="Low quality"),
+		c(PASS="Passed", LowQual="Low quality (QUAL<30)"))
+	for (i in seq_along(fn))
+	{
+		writeLines(c("##fileformat=VCFv4.2",
+			sprintf('##FILTER=<ID=%s,Description="%s">', names(desc[[i]]),
+				desc[[i]]),
+			'##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">',
+			paste(c("#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER",
+				"INFO", "FORMAT", "s1", "s2"), collapse="\t"),
+			sprintf("1\t%d\t.\tA\tG\t.\t%s\t.\tGT\t0/1\t1/1", 100L*i + 1:2,
+				filter[[i]])), fn[i])
+		seqVCF2GDS(fn[i], gds.fn[i], verbose=FALSE)
+	}
+	suppressWarnings(seqMerge(gds.fn[1:3], gds.fn[4L], verbose=FALSE))
+	f <- seqOpen(gds.fn[4L])
+	on.exit(seqClose(f), add=TRUE)
+	checkEquals(as.character(seqGetData(f, "annotation/filter")),
+		unlist(filter), "seqMerge, FILTER")
+	# the first description not empty
+	checkEquals(seqSummary(f, "$filter", check="none", verbose=FALSE),
+		data.frame(ID=c("PASS", "q10", "LowQual"), Description=c(
+			"All filters passed", "Quality below 10", "Low quality")),
+		"seqMerge, FILTER descriptions")
+	invisible()
+}
