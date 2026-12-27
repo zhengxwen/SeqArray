@@ -1525,6 +1525,16 @@ COREARRAY_DLL_EXPORT SEXP SEQ_VCF_Parse(SEXP vcf_fn, SEXP header,
 		vector<C_Int8> Phases;
 		Phases.resize(num_samp_ploidy_less);
 
+		// missing genotypes for a variant without GT in its FORMAT column (e.g.,
+		//     a non-variant site in a gVCF), so that "genotype/data" has the
+		//     same number of variants as "variant.id"; they are not written
+		//     until the first variant with GT, and no genotype is written if
+		//     no variant has GT (e.g., a VCF file with dosages only)
+		bool geno_found = false;
+		C_Int64 geno_pending = 0;
+		vector<C_Int16> MissGenotypes;
+		vector<C_Int8> MissPhases;
+
 		vector< TVCF_Info >::iterator pI;
 		vector< TVCF_Format* >::iterator pF;
 		vector< TVCF_Format* > fmt_ptr;
@@ -2070,6 +2080,38 @@ COREARRAY_DLL_EXPORT SEXP SEQ_VCF_Parse(SEXP vcf_fn, SEXP header,
 				}
 			}
 
+
+			if (first_fmt_id_is_geno || geno_found)
+			{
+				// -------------------------------------------------
+				// missing genotypes for the variants without GT
+
+				if (MissGenotypes.empty() &&
+					(!first_fmt_id_is_geno || (geno_pending > 0)))
+				{
+					MissGenotypes.assign(num_samp_ploidy, -1);
+					MissPhases.assign(num_samp_ploidy_less, 0);
+				}
+				// the previous ones before the first variant with GT
+				C_Int64 n_miss = geno_pending;
+				// this variant
+				if (!first_fmt_id_is_geno) n_miss ++;
+				geno_found = true;
+				geno_pending = 0;
+				for (; n_miss > 0; n_miss--)
+				{
+					I32 = 1;
+					GDS_Array_AppendData(varGenoLen, 1, &I32, svInt32);
+					GDS_Array_AppendData(varGeno, num_samp_ploidy,
+						&MissGenotypes[0], svInt16);
+					if (varPhase)
+					{
+						GDS_Array_AppendData(varPhase, num_samp_ploidy_less,
+							&MissPhases[0], svInt8);
+					}
+				}
+			} else
+				geno_pending ++;
 
 			if (first_fmt_id_is_geno)
 			{

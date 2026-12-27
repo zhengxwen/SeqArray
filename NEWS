@@ -62,6 +62,14 @@ BUG FIXES
       and DP from `seqVCF2GDS()`) unreadable with "Stream Read Error", unless
       every value is between -64 and 63; it requires gdsfmt >= v1.50.3 now
 
+    o `seqVCF2GDS()` wrote no genotype for a variant without GT in the FORMAT
+      column (e.g., a non-variant site in a gVCF with "DP" or "."), so
+      "genotype/data" had fewer variants than "variant.id" and could not be
+      read ("Invalid dimension of 'genotype/data'"); the genotypes of such a
+      variant are missing now (#85). Also, the ploidy was taken from the
+      first variant even without GT (e.g., 1 from "DP"); it is taken from the
+      first variant with GT in the first 1000 lines now
+
 
 CHANGES IN VERSION 1.55.1
 -------------------------

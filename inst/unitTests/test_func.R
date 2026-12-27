@@ -578,3 +578,82 @@ test.vcf_parallel_start <- function()
 		checkIdentical(d[[1L]], d[[2L]], paste(v, collapse=", "))
 	}
 }
+
+
+test.vcf_no_gt <- function()
+{
+	# a variant without GT in its FORMAT column (e.g., a non-variant site in a
+	#   gVCF) has missing genotypes, serial vs parallel (#85)
+	nsamp <- 5L; nvar <- 40L
+	# no GT in 1-16 (the first part of 4 processes), 17, 20 and 33-40 (the
+	#   last part)
+	has_gt <- !(seq_len(nvar) %in% c(1:16, 17L, 20L, 33:40))
+	geno <- array(NA_integer_, c(2L, nsamp, nvar))
+	phase <- matrix(0L, nsamp, nvar)
+	lines <- vapply(seq_len(nvar), function(i)
+	{
+		dp <- seq_len(nsamp) + i
+		if (has_gt[i])
+		{
+			a1 <- (seq_len(nsamp) + i) %% 2L
+			a2 <- (seq_len(nsamp) * i) %% 2L
+			sep <- ifelse(seq_len(nsamp) %% 2L == 1L, "|", "/")
+			g <- paste0(a1, sep, a2)
+			g[nsamp] <- "./."
+			fmt <- "GT:DP"; s <- paste(g, dp, sep=":")
+		} else if (i %% 2L == 0L)
+		{
+			fmt <- "DP"; s <- dp
+		} else {
+			fmt <- "."; s <- rep(".", nsamp)
+		}
+		paste(c("1", 100L*i, ".", "A", "G", ".", "PASS", ".", fmt, s),
+			collapse="\t")
+	}, "")
+	for (i in which(has_gt))
+	{
+		a1 <- (seq_len(nsamp) + i) %% 2L
+		a2 <- (seq_len(nsamp) * i) %% 2L
+		geno[1L, -nsamp, i] <- a1[-nsamp]
+		geno[2L, -nsamp, i] <- a2[-nsamp]
+		phase[-nsamp, i] <- as.integer(seq_len(nsamp) %% 2L == 1L)[-nsamp]
+	}
+	header <- c("##fileformat=VCFv4.2",
+		'##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">',
+		'##FORMAT=<ID=DP,Number=1,Type=Integer,Description="Depth">',
+		paste(c("#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER",
+			"INFO", "FORMAT", paste0("s", seq_len(nsamp))), collapse="\t"))
+	vcf.fn <- tempfile(fileext=".vcf")
+	gds.fn <- tempfile(fileext=".gds")
+	on.exit(unlink(c(vcf.fn, gds.fn)))
+
+	# the first variant has no GT, but the ploidy should be 2
+	writeLines(c(header, lines), vcf.fn)
+	checkEquals(seqVCF_Header(vcf.fn)$ploidy, 2L, "ploidy")
+	for (pnum in c(1L, 3L, 4L))
+	{
+		suppressWarnings(seqVCF2GDS(vcf.fn, gds.fn, storage.option="ZIP_RA",
+			parallel=pnum, verbose=FALSE))
+		f <- seqOpen(gds.fn)
+		msg <- sprintf("no GT, parallel=%d", pnum)
+		checkEquals(seqGetData(f, "position"), 100L*seq_len(nvar), msg)
+		checkEquals(unname(seqGetData(f, "genotype")), geno, msg)
+		checkEquals(unname(seqGetData(f, "phase")), phase, msg)
+		seqClose(f)
+	}
+
+	# no variant has GT (e.g., dosages only), then no genotype is stored
+	writeLines(c(header, lines[!has_gt]), vcf.fn)
+	for (pnum in c(1L, 3L))
+	{
+		suppressWarnings(seqVCF2GDS(vcf.fn, gds.fn, storage.option="ZIP_RA",
+			parallel=pnum, verbose=FALSE))
+		f <- seqOpen(gds.fn)
+		msg <- sprintf("no GT in any variant, parallel=%d", pnum)
+		checkTrue(is.null(index.gdsn(f, "genotype/data", silent=TRUE)), msg)
+		checkEquals(length(seqGetData(f, "position")), sum(!has_gt), msg)
+		seqClose(f)
+	}
+
+	invisible()
+}

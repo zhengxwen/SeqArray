@@ -121,6 +121,33 @@
     })
 }
 
+# append missing genotypes of 'nvar' variants to "genotype/data" (and
+# "phase/data" with unphased), in blocks of variants to limit the memory
+.append_missing_geno <- function(gfile, nvar)
+{
+    if (nvar <= 0) return(invisible())
+    n1 <- index.gdsn(gfile, "genotype/data")
+    n2 <- index.gdsn(gfile, "genotype/@data")
+    n3 <- index.gdsn(gfile, "phase/data", silent=TRUE)
+    dm <- objdesp.gdsn(n1)$dim
+    m1 <- prod(dm[-length(dm)])  # the number of values per variant
+    if (!is.null(n3))
+    {
+        dm <- objdesp.gdsn(n3)$dim
+        m3 <- prod(dm[-length(dm)])
+    }
+    blk <- max(1, floor(65536*64 / m1))
+    while (nvar > 0)
+    {
+        k <- min(nvar, blk)
+        append.gdsn(n1, rep(3L, m1*k))  # 3 is missing in bit2
+        append.gdsn(n2, rep(1L, k))
+        if (!is.null(n3)) append.gdsn(n3, rep(0L, m3*k))
+        nvar <- nvar - k
+    }
+    invisible()
+}
+
 
 #######################################################################
 # Parse the header of a VCF file
@@ -201,12 +228,23 @@ seqVCF_Header <- function(vcf.fn, getnum=FALSE, use_Rsamtools=NA,
                 nSample <- length(samp.id)
                 if (is_vcf_fn)
                 {
-                    s <- readLines(infile, n=1L)
-                    if (length(s) > 0L)
+                    # the genotypes of the first variant with GT in the first
+                    #   1000 lines, since a variant may have no GT (e.g., a
+                    #   non-variant site in a gVCF)
+                    nline <- 0L
+                    while (nline < 1000L &&
+                        length(s <- readLines(infile, n=1L)) > 0L)
                     {
-                        ss <- scan(text=s, what=character(), sep="\t",
-                            quiet=TRUE)
-                        geno.text <- c(geno.text, ss[-seq_len(9L)])
+                        nline <- nline + 1L
+                        fmt <- sub("^([^\t]*\t){8}([^\t:]*).*$", "\\2", s,
+                            perl=TRUE)
+                        if (fmt == "GT")
+                        {
+                            ss <- scan(text=s, what=character(), sep="\t",
+                                quiet=TRUE)
+                            geno.text <- c(geno.text, ss[-seq_len(9L)])
+                            break
+                        }
                     }
                     if (isTRUE(getnum))
                     {
@@ -219,7 +257,7 @@ seqVCF_Header <- function(vcf.fn, getnum=FALSE, use_Rsamtools=NA,
                             nVariant <- nVariant + .vcf_count_offset(
                                 vcf.fn[i], parallel, verbose, step=0L)$num
                         } else {
-                            nVariant <- nVariant + length(s) +
+                            nVariant <- nVariant + nline +
                                 .Call(SEQ_VCF_NumLines, infile, FALSE, 0, NULL,
                                     verbose)$num
                         }
@@ -1237,6 +1275,11 @@ seqVCF2GDS <- function(vcf.fn, out.fn, header=NULL,
         work_flag <- NULL   # whether each job has finished
         work_idx <- 1L      # the next job to be merged
         filtervar <- character()
+        # a temporary file has no genotype if none of its variants has GT,
+        #     then missing genotypes are added for its variants, unless no
+        #     file has genotypes (e.g., a VCF file with dosages only)
+        geno_found <- FALSE  # whether a merged file has genotypes
+        geno_pending <- 0    # the number of variants without genotypes before
         merge_files <- function()
         {
             while (isTRUE(work_flag[work_idx]))
@@ -1250,6 +1293,24 @@ seqVCF2GDS <- function(vcf.fn, out.fn, header=NULL,
                     }
                     # open the gds file
                     tmpgds <- seqOpen(fn, allow.duplicate=TRUE)
+                    # missing genotypes
+                    if (!is.null(geno.node))
+                    {
+                        if (!is.null(index.gdsn(tmpgds, "genotype/data",
+                            silent=TRUE)))
+                        {
+                            .append_missing_geno(gfile, geno_pending)
+                            geno_found <<- TRUE
+                            geno_pending <<- 0
+                        } else {
+                            nv <- objdesp.gdsn(index.gdsn(tmpgds,
+                                "position"))$dim
+                            if (geno_found)
+                                .append_missing_geno(gfile, nv)
+                            else
+                                geno_pending <<- geno_pending + nv
+                        }
+                    }
                     # merge variables
                     for (nm in varnm)
                     {
