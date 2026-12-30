@@ -137,8 +137,12 @@ C_Int64 CIndex::BitRank(size_t pos) const
 void CIndex::Init(PdContainer Obj, const char *varname)
 {
 	const ssize_t SIZE = 65536;  // a multiple of 64
-	int Buffer[SIZE];
-	C_BOOL BufBit[SIZE];
+	// not on the stack, since an exception (e.g., a damaged index) crashes R on
+	//     Linux ARM64 if a function has more than 256KB on the stack (GCC bug)
+	vector<int> BufInt(SIZE);
+	vector<C_BOOL> BufBool(SIZE);
+	int *const Buffer = &BufInt[0];
+	C_BOOL *const BufBit = &BufBool[0];
 	Values.clear();
 	Lengths.clear();
 	Bits.clear();
