@@ -237,22 +237,35 @@ public:
 
 	/// load data and represent as run-length encoding
 	void Init(PdContainer Obj, const char *varname);
-	/// return the accumulated sum of values and current value in Lengths and Values given by a position
-	void GetInfo(size_t pos, C_Int64 &Sum, C_UInt8 &Value);
+	/// the current position in Lengths and Values
+	struct TCursor
+	{
+		/// the position relative to the total length
+		size_t Position;
+		/// the accumulated sum of values in Lengths and Values according to Position
+		C_Int64 AccSum;
+		/// the index in Lengths according to Position
+		size_t AccIndex;
+		/// the offset according the value of Lengths[AccIndex]
+		size_t AccOffset;
+		/// constructor
+		TCursor(): Position(0), AccSum(0), AccIndex(0), AccOffset(0) { }
+	};
+
+	/// return the accumulated sum of values and current value in Lengths and
+	///     Values given by a position; 'cur' is moved to the position, and each
+	///     thread should have its own one
+	void GetInfo(size_t pos, C_Int64 &Sum, C_UInt8 &Value, TCursor &cur) const;
+	/// the cursor used by the main thread
+	inline TCursor &Cursor() { return _Cursor; }
 	/// return true if empty
 	inline bool Empty() const { return (TotalLength <= 0); }
 
 protected:
 	/// total number, = sum(Lengths)
 	size_t TotalLength;
-	/// the position relative to the total length
-	size_t Position;
-	/// the accumulated sum of values in Lengths and Values according to Position
-	C_Int64 AccSum;
-	/// the index in Lengths according to Position
-	size_t AccIndex;
-	/// the offset according the value of Lengths[AccIndex]
-	size_t AccOffset;
+	/// the cursor used by the main thread
+	TCursor _Cursor;
 };
 
 

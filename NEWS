@@ -11,9 +11,11 @@ NEW FEATURES
       alleles with multiple threads, each of which has its own handle of the
       GDS file; 1 by default (requires gdsfmt >= v1.50.4)
 
-    o new argument 'nthread' in `seqGetData()`: read a one-dimensional variable
-      (e.g., "annotation/info/AA") and its index with multiple threads; 1 by
-      default (requires gdsfmt >= v1.50.4)
+    o new argument 'nthread' in `seqGetData()`: read genotypes, dosages (e.g.,
+      "$dosage_alt") and a one-dimensional variable (e.g., "annotation/info/AA")
+      with multiple threads; 1 by default (requires gdsfmt >= v1.50.4)
+
+    o new argument 'nthread' in `seqGet2bGeno()` for multiple threads
 
 UTILITIES
 

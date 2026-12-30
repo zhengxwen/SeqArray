@@ -20,6 +20,7 @@
 // If not, see <http://www.gnu.org/licenses/>.
 
 #include "Index.h"
+#include "ReadByVariant.h"
 #include <Rdefines.h>
 #include <R_ext/Rdynload.h>
 #include <string>
@@ -1197,6 +1198,73 @@ COREARRAY_DLL_EXPORT SEXP FC_SetPackedGenoSubsetVxS(SEXP geno_out,
 		p += nr1; s += nr2;
 	}
 	return R_NilValue;
+}
+
+
+/// the parameters of get_2b_geno_thread()
+struct TGet2bGeno
+{
+	Rbyte *geno;       ///< the packed matrix
+	size_t nrow;       ///< the number of rows in 'geno'
+	size_t nsamp;      ///< the number of selected samples
+	bool samp_by_var;  ///< sample by variant, or variant by sample
+	vector< vector<int> > buf;  ///< the dosages of a variant for each thread
+};
+
+/// called by the i-th thread for the idx-th selected variant
+static void get_2b_geno_thread(CApply_Variant_Dosage &Var, C_Int64 idx, int i,
+	void *param)
+{
+	TGet2bGeno &pm = *(TGet2bGeno*)param;
+	int *const buf = &pm.buf[i][0];
+	Rbyte *const buf8 = (Rbyte*)buf;
+	const bool is_int = Var.IsIntType();
+	if (is_int)
+		Var.ReadDosageAlt_p(buf);
+	else
+		Var.ReadDosageAlt_p(buf8);
+	if (pm.samp_by_var)
+	{
+		Rbyte *p = pm.geno + pm.nrow * idx;
+		if (is_int)
+			packed_geno_SxV<int>(p, buf, pm.nsamp);
+		else
+			packed_geno_SxV<Rbyte>(p, buf8, pm.nsamp);
+	} else {
+		Rbyte *p = pm.geno + (idx >> 2);
+		if (is_int)
+			packed_geno_VxS<int>(p, buf, pm.nsamp, pm.nrow, idx & 0x03);
+		else
+			packed_geno_VxS<Rbyte>(p, buf8, pm.nsamp, pm.nrow, idx & 0x03);
+	}
+}
+
+/// fill a 2-bit packed matrix with the dosages of alternative alleles
+///     ($dosage_alt2) using multiple threads; 'geno' is filled with 0xFF before
+COREARRAY_DLL_EXPORT SEXP SEQ_Get2bGeno(SEXP gdsfile, SEXP geno,
+	SEXP samp_by_var, SEXP num_thread)
+{
+	COREARRAY_TRY
+		CFileInfo &File = GetFileInfo(gdsfile);
+		TGet2bGeno pm;
+		pm.geno = RAW(geno);
+		pm.nrow = INTEGER(GET_DIM(geno))[0];
+		pm.nsamp = File.SampleSelNum();
+		pm.samp_by_var = Rf_asLogical(samp_by_var) == TRUE;
+		const size_t n = File.VariantSelNum();
+		const size_t nr = ((pm.samp_by_var ? pm.nsamp : n) + 3) / 4;
+		const size_t nc = pm.samp_by_var ? n : pm.nsamp;
+		if ((nr > pm.nrow) || ((size_t)INTEGER(GET_DIM(geno))[1] != nc))
+			throw ErrSeqArray(ERR_PACKED_GENO_N);
+		if ((pm.nsamp > 0) && (n > 0))
+		{
+			CGenoThreads threads(File, NA_INTEGER, Rf_asInteger(num_thread));
+			pm.buf.resize(threads.NumThread(), vector<int>(pm.nsamp));
+			// a byte has 4 variants if variant by sample, so the 4 variants
+			//     should be in the same thread
+			threads.Run(get_2b_geno_thread, &pm, pm.samp_by_var ? 1 : 4);
+		}
+	COREARRAY_CATCH
 }
 
 

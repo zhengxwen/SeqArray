@@ -79,6 +79,7 @@ class COREARRAY_DLL_LOCAL CApply_Variant_Geno: public CApply_Variant
 {
 protected:
 	CGenoIndex *GenoIndex;  ///< indexing genotypes
+	CGenoIndex::TCursor *IdxCursor;  ///< the cursor used in GenoIndex
 	ssize_t SiteCount;  ///< the total number of entries at a site
 	ssize_t CellCount;  ///< the selected number of entries at a site
 	int UseRaw;  ///< whether use RAW type: FALSE, int; TRUE, raw; NA: auto
@@ -86,11 +87,11 @@ protected:
 	VEC_AUTO_PTR ExtPtr;  ///< a pointer to the additional buffer
 	SEXP VarIntGeno;    ///< genotype R integer object
 	SEXP VarRawGeno;    ///< genotype R RAW object
+	bool InThread;      ///< if true, set RawTruncated instead of an R warning
+	bool RawTruncated;  ///< whether RAW is not sufficient to store genotypes
 
 	inline int _ReadGenoData(int *Base);
 	inline C_UInt8 _ReadGenoData(C_UInt8 *Base);
-	/// whether to use INTEGER instead of RAW for the current variant
-	inline bool IsIntType();
 
 public:
 	ssize_t SampNum;  ///< the number of selected samples
@@ -104,7 +105,10 @@ public:
 
 	virtual void ReadData(SEXP val);
 	virtual SEXP NeedRData(int &nProtected);
+	/// whether to use INTEGER instead of RAW for any of the selected variants
 	bool NeedIntType();
+	/// whether to use INTEGER instead of RAW for the current variant
+	bool IsIntType();
 
 	/// read genotypes in 32-bit integer
 	void ReadGenoData(int *Base);
@@ -144,6 +148,63 @@ public:
 	void ReadDosageAlt(C_UInt8 *Base);
 	/// read dosages of alternative alleles in unsigned 8-bit intetger, allowing partial missing
 	void ReadDosageAlt_p(C_UInt8 *Base);
+};
+
+
+/// the warning if more than 4 2-bit sub-entries are stored in RAW
+extern COREARRAY_DLL_LOCAL const char *WARN_RAW_GENO;
+
+/// Object for reading genotypes or dosages of the selected variants with
+///     multiple threads
+class COREARRAY_DLL_LOCAL CGenoThreads
+{
+public:
+	/// the function called by the i-th thread for the idx-th selected variant,
+	///     which is the current variant of 'Var'; it should not call any R
+	///     function
+	typedef void (*TProc)(CApply_Variant_Dosage &Var, C_Int64 idx, int i,
+		void *param);
+
+	/// constructor, called by the main thread; no R function should be called
+	///     until the object is destroyed, since an R error does not call the
+	///     destructor which closes the additional files
+	CGenoThreads(CFileInfo &File, int use_raw, int num_thread);
+	/// destructor
+	~CGenoThreads();
+	/// the number of threads including the main thread
+	inline int NumThread() const { return Vars.size(); }
+	/// return true if RAW is not sufficient to store the genotypes read before
+	bool RawTruncated() const;
+	/// call proc() for each of the selected variants, and wait for all of the
+	///     threads; the variants with the same idx/unit are in the same thread
+	void Run(TProc proc, void *param, int unit=1);
+
+private:
+	/// the object of a thread, using its own GDS node and cursor
+	class CVar: public CApply_Variant_Dosage
+	{
+	public:
+		friend class CGenoThreads;
+		CVar(CFileInfo &File, int use_raw);
+	private:
+		CGenoIndex::TCursor OwnCursor;
+		C_Int64 Idx;    ///< the index of the first one in the selected variants
+		C_Int64 Count;  ///< the number of variants to be read
+	};
+
+	CFileInfo &_File;
+	CThreadNodes *Nodes;  ///< the GDS node of each thread
+	vector<CVar*> Vars;   ///< the object of each thread
+	TProc _Proc;    ///< used in Run()
+	void *_Param;   ///< used in Run()
+
+	/// release the objects, and close the additional files
+	void Clear();
+	/// the function called by each thread
+	static void ThreadProc(PdAbstractArray node, int i, void *param);
+	// not copyable
+	CGenoThreads(const CGenoThreads &);
+	CGenoThreads &operator= (const CGenoThreads &);
 };
 
 

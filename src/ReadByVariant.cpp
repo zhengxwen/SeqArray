@@ -28,6 +28,8 @@ namespace SeqArray
 using namespace Vectorization;
 
 static const char *ERR_DIM = "Invalid dimension of '%s'.";
+COREARRAY_DLL_LOCAL const char *WARN_RAW_GENO =
+	"RAW type may not be sufficient to store genotypes.";
 
 // variable list
 static const string VAR_POSITION("position");
@@ -183,10 +185,12 @@ static inline void read_geno(CdIterator &it, C_UInt8 *out, TSelection::TSampStru
 CApply_Variant_Geno::CApply_Variant_Geno(): CApply_Variant()
 {
 	fVarType = ctGenotype;
+	GenoIndex = NULL; IdxCursor = NULL;
 	SiteCount = CellCount = 0;
 	SampNum = 0; Ploidy = 0;
 	UseRaw = FALSE;
 	VarIntGeno = VarRawGeno = NULL;
+	InThread = RawTruncated = false;
 }
 
 CApply_Variant_Geno::CApply_Variant_Geno(CFileInfo &File, int use_raw):
@@ -214,6 +218,7 @@ void CApply_Variant_Geno::Init(CFileInfo &File, int use_raw)
 	// initialize
 	InitMarginal(File);
 	GenoIndex = &File.GenoIndex();
+	IdxCursor = &GenoIndex->Cursor();
 	SiteCount = ssize_t(DLen[1]) * DLen[2];
 	SampNum = File.SampleSelNum();
 	CellCount = SampNum * DLen[2];
@@ -225,6 +230,7 @@ void CApply_Variant_Geno::Init(CFileInfo &File, int use_raw)
 
 	ExtPtr.reset(SiteCount);
 	VarIntGeno = VarRawGeno = NULL;
+	InThread = RawTruncated = false;
 	Reset();
 }
 
@@ -232,7 +238,7 @@ int CApply_Variant_Geno::_ReadGenoData(int *Base)
 {
 	C_UInt8 NumIndexRaw;
 	C_Int64 Index;
-	GenoIndex->GetInfo(Position, Index, NumIndexRaw);
+	GenoIndex->GetInfo(Position, Index, NumIndexRaw, *IdxCursor);
 
 	if (NumIndexRaw >= 1)
 	{
@@ -262,7 +268,7 @@ C_UInt8 CApply_Variant_Geno::_ReadGenoData(C_UInt8 *Base)
 {
 	C_UInt8 NumIndexRaw;
 	C_Int64 Index;
-	GenoIndex->GetInfo(Position, Index, NumIndexRaw);
+	GenoIndex->GetInfo(Position, Index, NumIndexRaw, *IdxCursor);
 
 	if (NumIndexRaw >= 1)
 	{
@@ -275,7 +281,10 @@ C_UInt8 CApply_Variant_Geno::_ReadGenoData(C_UInt8 *Base)
 		if (NumIndexRaw > 4)
 		{
 			NumIndexRaw = 4;
-			Rf_warning("RAW type may not be sufficient to store genotypes.");
+			if (InThread)
+				RawTruncated = true;
+			else
+				Rf_warning("%s", WARN_RAW_GENO);
 		}
 
 		for (C_UInt8 i=1; i < NumIndexRaw; i++)
@@ -315,7 +324,7 @@ bool CApply_Variant_Geno::IsIntType()
 		// RAW is not sufficient if more than 4 2-bit sub-entries are used
 		C_UInt8 NumIndexRaw;
 		C_Int64 Index;
-		GenoIndex->GetInfo(Position, Index, NumIndexRaw);
+		GenoIndex->GetInfo(Position, Index, NumIndexRaw, *IdxCursor);
 		return (NumIndexRaw > 4);
 	} else
 		return (UseRaw == FALSE);
@@ -351,7 +360,7 @@ bool CApply_Variant_Geno::NeedIntType()
 	{
 		C_UInt8 NumIndexRaw;
 		C_Int64 Index;
-		GenoIndex->GetInfo(P, Index, NumIndexRaw);
+		GenoIndex->GetInfo(P, Index, NumIndexRaw, *IdxCursor);
 		if (NumIndexRaw > 4) return true;
 		// find next
 		P = VEC_BOOL_FIND_TRUE(b+P+1, b+MarginalEnd) - b;
@@ -584,6 +593,101 @@ void CApply_Variant_Dosage::ReadDosageAlt_p(C_UInt8 *Base)
 			*Base ++ = (non_miss > 0) ? cnt : NA_RAW;
 		}
 	}
+}
+
+
+
+// =====================================================================
+// Object for reading genotypes or dosages with multiple threads
+
+CGenoThreads::CVar::CVar(CFileInfo &File, int use_raw):
+	CApply_Variant_Dosage(File, use_raw, false, false)
+{
+	IdxCursor = &OwnCursor;
+	InThread = true;
+	Idx = Count = 0;
+}
+
+CGenoThreads::CGenoThreads(CFileInfo &File, int use_raw, int num_thread):
+	_File(File), Nodes(NULL), _Proc(NULL), _Param(NULL)
+{
+	try {
+		// check the GDS node by the first one
+		Vars.push_back(new CVar(File, use_raw));
+		// at least one variant for each thread
+		const int n = File.VariantSelNum();
+		Nodes = new CThreadNodes(Vars[0]->Node,
+			(num_thread < n) ? num_thread : n);
+		for (int i=1; i < Nodes->NumThread(); i++)
+			Vars.push_back(new CVar(File, use_raw));
+	} catch (...) {
+		Clear();
+		throw;
+	}
+}
+
+CGenoThreads::~CGenoThreads()
+{
+	Clear();
+}
+
+void CGenoThreads::Clear()
+{
+	for (size_t i=0; i < Vars.size(); i++) delete Vars[i];
+	Vars.clear();
+	delete Nodes;
+	Nodes = NULL;
+}
+
+bool CGenoThreads::RawTruncated() const
+{
+	for (size_t i=0; i < Vars.size(); i++)
+		if (Vars[i]->RawTruncated) return true;
+	return false;
+}
+
+void CGenoThreads::ThreadProc(PdAbstractArray node, int i, void *param)
+{
+	CGenoThreads &obj = *(CGenoThreads*)param;
+	CVar &Var = *obj.Vars[i];
+	Var.Node = node;
+	for (C_Int64 j=0; j < Var.Count; j++)
+	{
+		if (j > 0) Var.Next();
+		(*obj._Proc)(Var, Var.Idx + j, i, obj._Param);
+	}
+}
+
+void CGenoThreads::Run(TProc proc, void *param, int unit)
+{
+	// divide the selected variants evenly
+	const TSelection &Sel = _File.Selection();
+	const C_Int64 n = _File.VariantSelNum();
+	const C_Int64 n_unit = (n + unit - 1) / unit;
+	const C_BOOL *sel = _File.Selection().pVariant();
+	CGenoIndex::TCursor cur;
+	C_Int64 idx = 0;             // the index in the selected variants
+	C_Int32 pos = Sel.varStart;  // the position of the idx-th one
+	for (int i=0, nt=NumThread(); i < nt; i++)
+	{
+		CVar &V = *Vars[i];
+		C_Int64 end = n_unit * (i+1) / nt * unit;
+		if (end > n) end = n;
+		V.Idx = idx; V.Count = end - idx;
+		V.Position = pos;
+		if (V.Count <= 0) continue;
+		// the cursor at the first variant
+		C_Int64 sum;
+		C_UInt8 num;
+		_File.GenoIndex().GetInfo(pos, sum, num, cur);
+		V.OwnCursor = cur;
+		// the first variant of the next thread
+		for (; idx < end; idx++)
+			pos = VEC_BOOL_FIND_TRUE(sel + pos + 1, sel + Sel.varEnd) - sel;
+	}
+	// run
+	_Proc = proc; _Param = param;
+	Nodes->Run(ThreadProc, this);
 }
 
 

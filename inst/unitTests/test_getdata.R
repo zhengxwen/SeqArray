@@ -262,3 +262,154 @@ test_getdata_nthread_damaged <- function()
 
     invisible()
 }
+
+
+# create a GDS file of genotypes with many compressed blocks, including the
+#   variants which use none or more than one 2-bit entries for each allele
+.gd_create_geno <- function(fn, ploidy, n=8000L, nsamp=150L)
+{
+    set.seed(1000L)
+    f <- createfn.gds(fn)
+    on.exit(closefn.gds(f))
+    put.attr.gdsn(f$root, "FileFormat", "SEQ_ARRAY")
+    put.attr.gdsn(f$root, "FileVersion", "v1.0")
+    addfolder.gdsn(f, "description")
+    add.gdsn(f, "sample.id", seq_len(nsamp))
+    add.gdsn(f, "variant.id", seq_len(n))
+    add.gdsn(f, "position", seq_len(n))
+    add.gdsn(f, "chromosome", rep("1", n))
+    add.gdsn(f, "allele", rep("A,C", n))
+    num <- sample(0:3, n, TRUE, prob=c(0.05, 0.8, 0.1, 0.05))
+    num[c(10L, n %/% 2L, n - 10L)] <- 5L
+    # genotypes, 3 for missing if there is only one 2-bit entry
+    g <- sample(0:3, ploidy*nsamp*sum(num), TRUE, prob=c(0.6, 0.2, 0.1, 0.1))
+    nd <- addfolder.gdsn(f, "genotype")
+    add.gdsn(nd, "data", array(g, c(ploidy, nsamp, sum(num))), storage="bit2",
+        compress="ZIP_RA:16K", closezip=TRUE)
+    add.gdsn(nd, "@data", num, storage="uint8", compress="ZIP_RA",
+        closezip=TRUE, visible=FALSE)
+    invisible()
+}
+
+
+test_genotype_nthread <- function()
+{
+    fn <- tempfile(fileext=".gds")
+    on.exit(unlink(fn))
+    num_file <- .gd_num_file()
+
+    for (ploidy in 1:3)
+    {
+        .gd_create_geno(fn, ploidy)
+        f <- seqOpen(fn)
+        n <- 8000L
+        vsel <- list(all=seq_len(n), none=integer(), run=3001:5003,
+            sparse=sort(sample.int(n, 15L)), last=n)
+        ssel <- list(all=1:150, some=sort(sample.int(150L, 45L)), one=7L)
+        for (s in names(ssel))
+        {
+            for (v in names(vsel))
+            {
+                seqSetFilter(f, sample.sel=ssel[[s]], variant.sel=vsel[[v]],
+                    verbose=FALSE)
+                run <- function(nt)
+                {
+                    a <- list()
+                    for (nm in c("genotype", "$dosage", "$dosage_alt",
+                        "$dosage_alt2"))
+                    {
+                        for (u in c(FALSE, TRUE, NA))
+                        {
+                            # a warning if RAW is not sufficient
+                            a[[paste(nm, u)]] <- suppressWarnings(seqGetData(f,
+                                nm, .useraw=u, nthread=nt))
+                        }
+                    }
+                    a$sxv <- seqGet2bGeno(f, nthread=nt)
+                    a$vxs <- seqGet2bGeno(f, samp_by_var=FALSE, ext_nbyte=1L,
+                        nthread=nt)
+                    a
+                }
+                v1 <- run(1L)
+                for (nt in c(2L, 3L, 8L))
+                {
+                    v2 <- run(nt)
+                    for (i in names(v1))
+                    {
+                        checkIdentical(v1[[i]], v2[[i]],
+                            paste("nthread:", ploidy, s, v, i, nt))
+                    }
+                }
+            }
+        }
+
+        # the warning when RAW is not sufficient
+        seqResetFilter(f, verbose=FALSE)
+        for (nt in c(1L, 8L))
+        {
+            w <- NULL
+            withCallingHandlers(seqGetData(f, "genotype", .useraw=TRUE,
+                nthread=nt), warning=function(e)
+                {
+                    w <<- c(w, conditionMessage(e))
+                    invokeRestart("muffleWarning")
+                })
+            checkIdentical(unique(w),
+                "RAW type may not be sufficient to store genotypes.",
+                paste("nthread: a warning for RAW", nt))
+        }
+
+        # invalid arguments
+        checkException(seqGet2bGeno(f, nthread=0L), silent=TRUE)
+        checkException(seqGet2bGeno(f, parallel=2L, nthread=2L), silent=TRUE)
+        seqClose(f)
+        unlink(fn)
+    }
+
+    # the example file
+    f <- seqOpen(seqExampleFileName("gds"))
+    on.exit(seqClose(f), add=TRUE)
+    for (nm in c("genotype", "$dosage", "$dosage_alt", "$dosage_alt2"))
+        checkIdentical(seqGetData(f, nm), seqGetData(f, nm, nthread=4L))
+    checkIdentical(seqGet2bGeno(f), seqGet2bGeno(f, nthread=4L))
+    seqClose(f)
+    on.exit(unlink(fn))
+    checkIdentical(.gd_num_file(), num_file, "nthread: no file is open")
+
+    invisible()
+}
+
+
+test_genotype_nthread_damaged <- function()
+{
+    fn <- tempfile(fileext=".gds")
+    on.exit(unlink(fn))
+    .gd_create_geno(fn, 2L)
+    # damage the middle of the file, i.e., the genotypes
+    b <- readBin(fn, "raw", file.size(fn))
+    i <- round(length(b) * c(0.6, 0.7))
+    b[i[1L]:i[2L]] <- as.raw(0xFF)
+    writeBin(b, fn)
+
+    f <- seqOpen(fn)
+    on.exit(seqClose(f), add=TRUE, after=FALSE)
+    num_file <- .gd_num_file()
+    for (nt in c(1L, 8L))
+    {
+        for (nm in c("genotype", "$dosage", "$dosage_alt"))
+        {
+            checkException(seqGetData(f, nm, nthread=nt), silent=TRUE,
+                paste("nthread: damaged", nm, nt))
+        }
+        checkException(seqGet2bGeno(f, nthread=nt), silent=TRUE,
+            paste("nthread: damaged seqGet2bGeno()", nt))
+        checkIdentical(.gd_num_file(), num_file,
+            paste("nthread: files closed after an error", nt))
+    }
+    # the genotypes which are not damaged
+    seqSetFilter(f, variant.sel=1:100, verbose=FALSE)
+    checkIdentical(seqGetData(f, "$dosage"), seqGetData(f, "$dosage",
+        nthread=8L), "nthread: after an error")
+
+    invisible()
+}

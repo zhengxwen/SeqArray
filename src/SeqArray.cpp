@@ -1932,6 +1932,7 @@ COREARRAY_DLL_EXPORT void R_init_SeqArray(DllInfo *info)
 	extern SEXP FC_SetPackedGenoVxS(SEXP);
 	extern SEXP FC_SetPackedGenoSubsetSxV(SEXP, SEXP, SEXP, SEXP);
 	extern SEXP FC_SetPackedGenoSubsetVxS(SEXP, SEXP, SEXP, SEXP);
+	extern SEXP SEQ_Get2bGeno(SEXP, SEXP, SEXP, SEXP);
 	
 	// FC_ functions from ConvToGDS.cpp
 	extern SEXP FC_GDS2BED(SEXP);
@@ -2028,6 +2029,7 @@ COREARRAY_DLL_EXPORT void R_init_SeqArray(DllInfo *info)
 		CALL(FC_InitPackedGeno, 1),         CALL(FC_SetPackedGenoSxV, 1),
 		CALL(FC_SetPackedGenoVxS, 1),
 		CALL(FC_SetPackedGenoSubsetSxV, 4), CALL(FC_SetPackedGenoSubsetVxS, 4),
+		CALL(SEQ_Get2bGeno, 4),
 
 		// FC_ functions from ConvToGDS.cpp
 		CALL(FC_GDS2BED, 1),                CALL(FC_SNP2GDS_Ref, 1),

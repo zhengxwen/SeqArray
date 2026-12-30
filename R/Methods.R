@@ -1325,7 +1325,7 @@ seqGetAF_AC_Missing <- function(gdsfile, minor=FALSE, alt=FALSE, ns=FALSE,
 }
 
 seqGet2bGeno <- function(gdsfile, samp_by_var=TRUE, ext_nbyte=0L,
-    parallel=FALSE, verbose=FALSE)
+    parallel=FALSE, verbose=FALSE, nthread=1L)
 {
     # check
     if (is.character(gdsfile))
@@ -1341,8 +1341,12 @@ seqGet2bGeno <- function(gdsfile, samp_by_var=TRUE, ext_nbyte=0L,
     stopifnot(is.logical(samp_by_var), length(samp_by_var)==1L)
     stopifnot(is.numeric(ext_nbyte), length(ext_nbyte)==1L, ext_nbyte>=0L)
     stopifnot(is.logical(verbose), length(verbose)==1L)
+    stopifnot(is.numeric(nthread), length(nthread)==1L, is.finite(nthread),
+        nthread >= 1L)
     parallel <- .McoreParallel(parallel)
     njobs <- .NumParallel(parallel)
+    if (njobs > 1L && nthread > 1L)
+        stop("'nthread' should be 1 when 'parallel' is used.")
 
     # get gds node
     nd <- index.gdsn(gdsfile, "genotype/data", silent=TRUE)
@@ -1371,13 +1375,20 @@ seqGet2bGeno <- function(gdsfile, samp_by_var=TRUE, ext_nbyte=0L,
         # sequential processing
         gm <- matrix(as.raw(0xFF), nrow=nr, ncol=nc)
         if (nsamp<=0L || nvar<=0L) return(gm)
-        # initialize
-        .cfunction("FC_InitPackedGeno")(gm)
-        # fill
-        seqApply(gdsfile, varnm,
-            FUN = .cfunction(if (isTRUE(samp_by_var))
-                "FC_SetPackedGenoSxV" else "FC_SetPackedGenoVxS"),
-            as.is="none", .useraw=NA, .progress=verbose)
+        if (nthread > 1L && varnm == "$dosage_alt2")
+        {
+            # multiple threads
+            .Call(SEQ_Get2bGeno, gdsfile, gm, isTRUE(samp_by_var),
+                as.integer(nthread))
+        } else {
+            # initialize
+            .cfunction("FC_InitPackedGeno")(gm)
+            # fill
+            seqApply(gdsfile, varnm,
+                FUN = .cfunction(if (isTRUE(samp_by_var))
+                    "FC_SetPackedGenoSxV" else "FC_SetPackedGenoVxS"),
+                as.is="none", .useraw=NA, .progress=verbose)
+        }
 
     } else {
         # multicore processing

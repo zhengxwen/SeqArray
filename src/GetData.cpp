@@ -334,6 +334,48 @@ inline static bool get_geno_is_i32(const TParam *P, CApply_Variant_Geno &NodeVar
 		return false;
 }
 
+/// the parameters of read_geno_thread()
+template<typename TYPE> struct COREARRAY_DLL_LOCAL TReadGeno
+{
+	/// the function reading the genotypes or dosages of a variant
+	typedef void (CApply_Variant_Dosage::*TFunc)(TYPE *Base);
+	TFunc Func;
+	TYPE *Base;    ///< the output of the first selected variant
+	ssize_t Size;  ///< the number of output values for each variant
+	/// called by a thread
+	static void Proc(CApply_Variant_Dosage &Var, C_Int64 idx, int, void *param)
+	{
+		const TReadGeno<TYPE> &pm = *(const TReadGeno<TYPE>*)param;
+		(Var.*pm.Func)(pm.Base + idx * pm.Size);
+	}
+};
+
+/// read the genotypes or dosages of all selected variants to 'base'
+template<typename TYPE> static void read_geno_all(CFileInfo &File,
+	CApply_Variant_Dosage &NodeVar, const TParam *P,
+	typename TReadGeno<TYPE>::TFunc Func, TYPE *base, ssize_t size)
+{
+	if (P->nthread > 1)
+	{
+		TReadGeno<TYPE> pm;
+		pm.Func = Func; pm.Base = base; pm.Size = size;
+		bool truncated;
+		{
+			// an R error does not close the additional files, so no R function
+			//     is called when 'threads' exists
+			CGenoThreads threads(File, P->use_raw, P->nthread);
+			threads.Run(TReadGeno<TYPE>::Proc, &pm);
+			truncated = threads.RawTruncated();
+		}
+		if (truncated) Rf_warning("%s", WARN_RAW_GENO);
+	} else {
+		do {
+			(NodeVar.*Func)(base);
+			base += size;
+		} while (NodeVar.Next());
+	}
+}
+
 /// get genotypes from 'genotype/data'
 static SEXP get_genotype(CFileInfo &File, TVarMap &Var, void *param)
 {
@@ -344,24 +386,18 @@ static SEXP get_genotype(CFileInfo &File, TVarMap &Var, void *param)
 	if ((nSample > 0) && (nVariant > 0))
 	{
 		// initialize GDS genotype Node
-		CApply_Variant_Geno NodeVar(File, P->use_raw);
+		CApply_Variant_Dosage NodeVar(File, P->use_raw, false, false);
 		// size to be allocated
 		ssize_t SIZE = (ssize_t)nSample * File.Ploidy();
 		if (!get_geno_is_i32(P, NodeVar))
 		{
 			rv_ans = PROTECT(NEW_RAW(nVariant * SIZE));
-			C_UInt8 *base = (C_UInt8 *)RAW(rv_ans);
-			do {
-				NodeVar.ReadGenoData(base);
-				base += SIZE;
-			} while (NodeVar.Next());
+			read_geno_all<C_UInt8>(File, NodeVar, P,
+				&CApply_Variant_Dosage::ReadGenoData, RAW(rv_ans), SIZE);
 		} else {
 			rv_ans = PROTECT(NEW_INTEGER(nVariant * SIZE));
-			int *base = INTEGER(rv_ans);
-			do {
-				NodeVar.ReadGenoData(base);
-				base += SIZE;
-			} while (NodeVar.Next());
+			read_geno_all<int>(File, NodeVar, P,
+				&CApply_Variant_Dosage::ReadGenoData, INTEGER(rv_ans), SIZE);
 		}
 		// return R object
 		SEXP dim = PROTECT(NEW_INTEGER(3));
@@ -388,10 +424,10 @@ static SEXP get_phase(CFileInfo &File, TVarMap &Var, void *param)
 		(P->use_raw ? GDS_R_READ_ALLOW_RAW_TYPE : 0));
 }
 
-/// get dosage of reference allele from 'genotype/data'
-static SEXP get_dosage(CFileInfo &File, TVarMap &Var, void *param)
+/// get a matrix of dosages from 'genotype/data'
+static SEXP get_dosage_mat(CFileInfo &File, const TParam *P,
+	TReadGeno<C_UInt8>::TFunc FuncRaw, TReadGeno<int>::TFunc FuncInt)
 {
-	const TParam *P = (const TParam*)param;
 	SEXP rv_ans = R_NilValue;
 	const ssize_t nSample  = File.SampleSelNum();
 	const ssize_t nVariant = File.VariantSelNum();
@@ -402,92 +438,42 @@ static SEXP get_dosage(CFileInfo &File, TVarMap &Var, void *param)
 		if (!get_geno_is_i32(P, NodeVar))
 		{
 			rv_ans = PROTECT(Rf_allocMatrix(RAWSXP, nSample, nVariant));
-			C_UInt8 *base = (C_UInt8 *)RAW(rv_ans);
-			do {
-				NodeVar.ReadDosage(base);
-				base += nSample;
-			} while (NodeVar.Next());
+			read_geno_all<C_UInt8>(File, NodeVar, P, FuncRaw, RAW(rv_ans),
+				nSample);
 		} else {
 			rv_ans = PROTECT(Rf_allocMatrix(INTSXP, nSample, nVariant));
-			int *base = INTEGER(rv_ans);
-			do {
-				NodeVar.ReadDosage(base);
-				base += nSample;
-			} while (NodeVar.Next());
+			read_geno_all<int>(File, NodeVar, P, FuncInt, INTEGER(rv_ans),
+				nSample);
 		}
 		SET_DIMNAMES(rv_ans, R_Dosage_Name);
 		UNPROTECT(1);
 	}
 	// output
 	return rv_ans;
+}
+
+/// get dosage of reference allele from 'genotype/data'
+static SEXP get_dosage(CFileInfo &File, TVarMap &Var, void *param)
+{
+	return get_dosage_mat(File, (const TParam*)param,
+		&CApply_Variant_Dosage::ReadDosage,
+		&CApply_Variant_Dosage::ReadDosage);
 }
 
 /// get dosage of alternative allele(s) from 'genotype/data'
 static SEXP get_dosage_alt(CFileInfo &File, TVarMap &Var, void *param)
 {
-	const TParam *P = (const TParam*)param;
-	SEXP rv_ans = R_NilValue;
-	const ssize_t nSample  = File.SampleSelNum();
-	const ssize_t nVariant = File.VariantSelNum();
-	if ((nSample > 0) && (nVariant > 0))
-	{
-		// initialize GDS genotype Node
-		CApply_Variant_Dosage NodeVar(File, false, true, false);
-		if (!get_geno_is_i32(P, NodeVar))
-		{
-			rv_ans = PROTECT(Rf_allocMatrix(RAWSXP, nSample, nVariant));
-			C_UInt8 *base = (C_UInt8 *)RAW(rv_ans);
-			do {
-				NodeVar.ReadDosageAlt(base);
-				base += nSample;
-			} while (NodeVar.Next());
-		} else {
-			rv_ans = PROTECT(Rf_allocMatrix(INTSXP, nSample, nVariant));
-			int *base = INTEGER(rv_ans);
-			do {
-				NodeVar.ReadDosageAlt(base);
-				base += nSample;
-			} while (NodeVar.Next());
-		}
-		SET_DIMNAMES(rv_ans, R_Dosage_Name);
-		UNPROTECT(1);
-	}
-	// output
-	return rv_ans;
+	return get_dosage_mat(File, (const TParam*)param,
+		&CApply_Variant_Dosage::ReadDosageAlt,
+		&CApply_Variant_Dosage::ReadDosageAlt);
 }
 
 /// get dosage of alternative allele(s) from 'genotype/data'
 static SEXP get_dosage_alt2(CFileInfo &File, TVarMap &Var, void *param)
 {
-	const TParam *P = (const TParam*)param;
-	SEXP rv_ans = R_NilValue;
-	const ssize_t nSample  = File.SampleSelNum();
-	const ssize_t nVariant = File.VariantSelNum();
-	if ((nSample > 0) && (nVariant > 0))
-	{
-		// initialize GDS genotype Node
-		CApply_Variant_Dosage NodeVar(File, false, true, true);
-		if (!get_geno_is_i32(P, NodeVar))
-		{
-			rv_ans = PROTECT(Rf_allocMatrix(RAWSXP, nSample, nVariant));
-			C_UInt8 *base = (C_UInt8 *)RAW(rv_ans);
-			do {
-				NodeVar.ReadDosageAlt_p(base);
-				base += nSample;
-			} while (NodeVar.Next());
-		} else {
-			rv_ans = PROTECT(Rf_allocMatrix(INTSXP, nSample, nVariant));
-			int *base = INTEGER(rv_ans);
-			do {
-				NodeVar.ReadDosageAlt_p(base);
-				base += nSample;
-			} while (NodeVar.Next());
-		}
-		SET_DIMNAMES(rv_ans, R_Dosage_Name);
-		UNPROTECT(1);
-	}
-	// output
-	return rv_ans;
+	return get_dosage_mat(File, (const TParam*)param,
+		&CApply_Variant_Dosage::ReadDosageAlt_p,
+		&CApply_Variant_Dosage::ReadDosageAlt_p);
 }
 
 inline static void check_vector_size(size_t n)

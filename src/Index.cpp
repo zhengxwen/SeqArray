@@ -470,9 +470,6 @@ SEXP CIndex::GetLen_Sel(const C_BOOL sel[], int &out_var_start,
 CGenoIndex::CGenoIndex()
 {
 	TotalLength = 0;
-	Position = 0;
-	AccSum = 0;
-	AccIndex = AccOffset = 0;
 }
 
 void CGenoIndex::Init(PdContainer Obj, const char *varname)
@@ -522,38 +519,32 @@ void CGenoIndex::Init(PdContainer Obj, const char *varname)
 	}
 
 	TotalLength = total;
-	Position = 0;
-	AccSum = 0;
-	AccIndex = AccOffset = 0;
+	_Cursor = TCursor();
 }
 
-void CGenoIndex::GetInfo(size_t pos, C_Int64 &Sum, C_UInt8 &Value)
+void CGenoIndex::GetInfo(size_t pos, C_Int64 &Sum, C_UInt8 &Value,
+	TCursor &cur) const
 {
 	if (pos >= TotalLength)
 		throw ErrSeqArray("Invalid position in CIndex.");
-	if (pos < Position)
+	if (pos < cur.Position) cur = TCursor();
+	for (; cur.Position < pos; )
 	{
-		Position = 0;
-		AccSum = 0;
-		AccIndex = AccOffset = 0;
-	}
-	for (; Position < pos; )
-	{
-		size_t L = Lengths[AccIndex];
-		size_t n = L - AccOffset;
-		if ((Position + n) <= pos)
+		size_t L = Lengths[cur.AccIndex];
+		size_t n = L - cur.AccOffset;
+		if ((cur.Position + n) <= pos)
 		{
-			AccSum += (Values[AccIndex] * n);
-			AccIndex ++; AccOffset = 0;
+			cur.AccSum += (Values[cur.AccIndex] * n);
+			cur.AccIndex ++; cur.AccOffset = 0;
 		} else {
-			n = pos - Position;
-			AccSum += (Values[AccIndex] * n);
-			AccOffset += n;
+			n = pos - cur.Position;
+			cur.AccSum += (Values[cur.AccIndex] * n);
+			cur.AccOffset += n;
 		}
-		Position += n;
+		cur.Position += n;
 	}
-	Sum = AccSum;
-	Value = Values[AccIndex] & 0x0F;
+	Sum = cur.AccSum;
+	Value = Values[cur.AccIndex] & 0x0F;
 }
 
 
