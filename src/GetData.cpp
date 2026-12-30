@@ -113,7 +113,8 @@ static SEXP array_read(PdAbstractArray Obj, const C_Int32 *Start,
 	{
 		char classname[32] = { 0 };
 		GDS_Node_GetClassName(Obj, classname, sizeof(classname));
-		if (strncmp(classname, "dSparse", 7) == 0) nthread = 1;
+		// dSparse* (old format) or dSp* (new format, gdsfmt >= v1.50.4)
+		if (strncmp(classname, "dSp", 3) == 0) nthread = 1;
 	}
 
 	// the number of selected values
