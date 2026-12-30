@@ -38,6 +38,27 @@ static void GetFirstAndLength(C_BOOL *sel, size_t n, C_Int32 &st, C_Int32 &len)
 	}
 }
 
+/// check the lengths in the index, and get the total lengths before and after
+///     the variant 'first'
+static void GetIndexStartCount(const vector<C_Int32> &Len, C_Int32 first,
+	const char *IdxName, const char *Name, C_Int32 DataLen, C_Int32 &st,
+	C_Int32 &cnt)
+{
+	C_Int64 s1=0, s2=0;
+	for (size_t i=0; i < Len.size(); i++)
+	{
+		if (Len[i] < 0)
+			throw ErrSeqArray(ERR_INDEX_VALUE, IdxName);
+		if ((C_Int32)i < first) s1 += Len[i]; else s2 += Len[i];
+	}
+	if (s1 + s2 > DataLen)
+	{
+		throw ErrSeqArray(ERR_INDEX_SUM, IdxName, Name, (long long)(s1 + s2),
+			(int)DataLen);
+	}
+	st = s1; cnt = s2;
+}
+
 
 CVarApplyBySample::CVarApplyBySample()
 {
@@ -114,14 +135,11 @@ void CVarApplyBySample::InitObject(TVarType Type, const char *Path, PdGDSObj Roo
 				C_Int32 I, Cnt;
 				GetFirstAndLength(VariantSel, nVariant, I, Cnt);
 				C_Int32 II=0, ICnt=I+Cnt;
-				vector<C_UInt8> ILen(ICnt);
+				vector<C_Int32> ILen(ICnt);
 
-				GDS_Array_ReadData(IndexNode, &II, &ICnt, &ILen[0], svUInt8);
-
-				VariantStart = 0;
-				for (int i=0; i < I; i++) VariantStart += ILen[i];
-				VariantCount = 0;
-				for (int i=I; i < ICnt; i++) VariantCount += ILen[i];
+				GDS_Array_ReadData(IndexNode, &II, &ICnt, &ILen[0], svInt32);
+				GetIndexStartCount(ILen, I, Path2.c_str(), Path, DLen[1],
+					VariantStart, VariantCount);
 
 				Selection.resize(VariantCount);
 				GenoCellCnt.resize(Num_Variant);
@@ -197,11 +215,8 @@ void CVarApplyBySample::InitObject(TVarType Type, const char *Path, PdGDSObj Roo
 				vector<C_Int32> ILen(ICnt);
 
 				GDS_Array_ReadData(IndexNode, &II, &ICnt, &ILen[0], svInt32);
-
-				VariantStart = 0;
-				for (int i=0; i < I; i++) VariantStart += ILen[i];
-				VariantCount = 0;
-				for (int i=I; i < ICnt; i++) VariantCount += ILen[i];
+				GetIndexStartCount(ILen, I, Path2.c_str(), Path, DLen[1],
+					VariantStart, VariantCount);
 
 				Selection.resize(VariantCount);
 				C_BOOL *p = &Selection[0];
@@ -210,15 +225,7 @@ void CVarApplyBySample::InitObject(TVarType Type, const char *Path, PdGDSObj Roo
 				{
 					C_BOOL flag = VariantSel[i];
 					int m = ILen[i];
-					if (flag)
-					{
-						if (m < 0)
-						{
-							throw ErrSeqArray("Invalid '%s': should be >= 0.",
-								Path2.c_str());
-						}
-						CellCount += m;
-					}
+					if (flag) CellCount += m;
 					for (; m > 0; m--) *p++ = flag;
 				}
 			}

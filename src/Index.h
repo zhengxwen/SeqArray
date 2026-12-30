@@ -183,6 +183,8 @@ public:
 	inline bool IsFixedOne() const { return Values.size()==1 && Values[0]==1; }
 	/// the maximum value in Values
 	inline int ValLenMax() const { return val_max; }
+	/// the sum of all values, i.e., the total number of data points
+	inline C_Int64 ValLenSum() const { return val_sum; }
 
 protected:
 	/// total number, = sum(Lengths)
@@ -199,6 +201,8 @@ protected:
 	bool has_index;
 	/// the maximum value in Values
 	int val_max;
+	/// the sum of all values
+	C_Int64 val_sum;
 	/// one bit per variant, the first variant is the lowest bit; if it is not
 	///     empty, Values and Lengths are not used
 	vector<C_UInt64> Bits;
@@ -865,6 +869,10 @@ COREARRAY_DLL_LOCAL const char *time_str(double s);
 // ===========================================================
 // Define Exception
 // ===========================================================
+
+/// the error messages for an invalid index, e.g., annotation/info/@AA
+extern COREARRAY_DLL_LOCAL const char *ERR_INDEX_VALUE;  ///< index name
+extern COREARRAY_DLL_LOCAL const char *ERR_INDEX_SUM;    ///< index and data
 
 class ErrSeqArray: public ErrCoreArray
 {

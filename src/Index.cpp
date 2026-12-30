@@ -40,8 +40,11 @@ COREARRAY_DLL_LOCAL Rconnection My_R_GetConnection(SEXP x)
 namespace SeqArray
 {
 
-static const char *ERR_INDEX_VALUE =
-	"'%s' should not contain negative values or NA (replaced by zero).";
+COREARRAY_DLL_LOCAL const char *ERR_INDEX_VALUE =
+	"'%s' should not contain negative values or NA.";
+COREARRAY_DLL_LOCAL const char *ERR_INDEX_SUM =
+	"The sum of '%s' should be the length of '%s' (%lld != %d), "
+	"the GDS file might be damaged.";
 
 
 // ===========================================================
@@ -54,7 +57,7 @@ CIndex::CIndex()
 	AccSum = 0;
 	AccIndex = AccOffset = 0;
 	has_index = false;
-	val_max = 0;
+	val_max = 0; val_sum = 0;
 }
 
 /// the first n bits (0 < n <= 64) are ones
@@ -150,7 +153,6 @@ void CIndex::Init(PdContainer Obj, const char *varname)
 	CdIterator it;
 	GDS_Iter_GetStart(Obj, &it);
 	TotalLength = n;
-	bool if_neg_val = false;
 	// use Bits until there is a value > 1
 	bool use_bit = true;
 	Bits.resize((TotalLength + 63) >> 6);
@@ -172,11 +174,7 @@ void CIndex::Init(PdContainer Obj, const char *varname)
 				if (Buffer[i] > vmax) vmax = Buffer[i];
 			}
 			if (vmin < 0)
-			{
-				if_neg_val = true;
-				for (ssize_t i=0; i < m; i++)
-					if (Buffer[i] < 0) Buffer[i] = 0;
-			}
+				throw ErrSeqArray(ERR_INDEX_VALUE, varname ? varname : "index");
 			if (use_bit && (vmax > 1))
 			{
 				use_bit = false;
@@ -238,11 +236,14 @@ void CIndex::Init(PdContainer Obj, const char *varname)
 	AccIndex = AccOffset = 0;
 	has_index = true;
 	val_max = Bits.empty() ? 0 : 1;
+	val_sum = 0;
+	for (size_t i=0; i < Bits.size(); i++)
+		val_sum += POPCNT_U64(Bits[i]);
 	for (size_t i=0; i < Values.size(); i++)
+	{
 		if (Values[i] > val_max) val_max = Values[i];
-
-	if (if_neg_val && varname)
-		Rf_warning(ERR_INDEX_VALUE, varname);
+		val_sum += C_Int64(Values[i]) * Lengths[i];
+	}
 }
 
 void CIndex::InitOne(int num)
@@ -258,7 +259,7 @@ void CIndex::InitOne(int num)
 	AccSum = 0;
 	AccIndex = AccOffset = 0;
 	has_index = false;
-	val_max = 1;
+	val_max = 1; val_sum = num;
 }
 
 void CIndex::GetInfo(size_t pos, C_Int64 &Sum, int &Value)
@@ -430,27 +431,28 @@ void CGenoIndex::Init(PdContainer Obj, const char *varname)
 {
 	Values.clear();
 	Lengths.clear();
-	C_UInt16 Buffer[65536];
+	TotalLength = 0;  // still empty if the reading fails
+	int Buffer[65536];
 	C_Int64 n = GDS_Array_GetTotalCount(Obj);
 	if (n > INT_MAX)
 		throw ErrSeqArray("Invalid dimension in CIndex.");
 
 	CdIterator it;
 	GDS_Iter_GetStart(Obj, &it);
-	TotalLength = n;
+	const size_t total = n;
 	C_UInt16 last = 0xFFFF;
 	C_UInt32 repeat = 0;
-	bool if_neg_val = false;
 
 	while (n > 0)
 	{
 		ssize_t m = (n <= 65536) ? n : 65536;
-		GDS_Iter_RData(&it, Buffer, m, svUInt16);
+		GDS_Iter_RData(&it, Buffer, m, svInt32);
 		n -= m;
-		for (C_UInt16 *p = Buffer; m > 0; m--)
+		for (const int *p = Buffer; m > 0; m--)
 		{
-			C_UInt16 v = *p++;
-			if (v < 0) { v = 0; if_neg_val = true; }
+			if (*p < 0)
+				throw ErrSeqArray(ERR_INDEX_VALUE, varname ? varname : "index");
+			const C_UInt16 v = *p++;
 			if (v == last)
 			{
 				repeat ++;
@@ -471,11 +473,10 @@ void CGenoIndex::Init(PdContainer Obj, const char *varname)
 		Lengths.push_back(repeat);					
 	}
 
+	TotalLength = total;
 	Position = 0;
 	AccSum = 0;
 	AccIndex = AccOffset = 0;
-	if (if_neg_val && varname)
-		Rf_warning(ERR_INDEX_VALUE, varname);
 }
 
 void CGenoIndex::GetInfo(size_t pos, C_Int64 &Sum, C_UInt8 &Value)
@@ -1077,6 +1078,13 @@ void TVarMap::InitWtIndex(CFileInfo &file, const string &varnm, TFunction fc)
 	{
 		Index.Init(N, idx_name.c_str());
 		GDS_Node_Unload(N);
+		// the values in a damaged index could be huge, and then the reading uses
+		//     a huge amount of memory
+		if (Index.ValLenSum() != Dim[0])
+		{
+			throw ErrSeqArray(ERR_INDEX_SUM, idx_name.c_str(), varnm.c_str(),
+				(long long)Index.ValLenSum(), (int)Dim[0]);
+		}
 	} else
 		Index.InitOne(file._VariantNum);
 }

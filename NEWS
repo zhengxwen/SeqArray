@@ -78,6 +78,17 @@ BUG FIXES
     o `seqGetData()` and `seqApply()` with "$num_allele" never finished if there
       is an empty allele before a comma in "allele", e.g., ",C" or "A,,C"
 
+    o `seqGetData()` could use a huge amount of memory and terminate R, or
+      return incorrect values without an error, if the index of an INFO or
+      FORMAT variable (e.g., "annotation/info/@AA") was damaged in the GDS
+      file; it gives an error now, if the sum of the index is not the length
+      of the data
+
+    o a negative value or NA in the index of an INFO, FORMAT or genotype
+      variable (e.g., "annotation/info/@AA") gives an error now, instead of a
+      warning and being replaced by zero, or being used without any warning
+      (e.g., in `seqApply(, margin="by.sample")`)
+
 
 CHANGES IN VERSION 1.55.1
 -------------------------
