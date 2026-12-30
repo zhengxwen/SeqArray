@@ -1105,52 +1105,6 @@ void TVarMap::get_obj(CFileInfo &file, const string &varnm)
 	IsBit1 = (strcmp(classname, "dBit1") == 0);
 }
 
-// CThreadNodes
-
-CThreadNodes::CThreadNodes(PdAbstractArray node, const char *path,
-	const char *fn, int num_thread)
-{
-	_Proc = NULL; _Param = NULL;
-	if (num_thread < 1) num_thread = 1;
-	_Files.reserve(num_thread);
-	_Nodes.reserve(num_thread);
-	_Nodes.push_back(node);
-	const C_Int64 n = GDS_Array_GetTotalCount(node);
-	while (fn && (NumThread() < num_thread))
-	{
-		try {
-			PdGDSFile f = GDS_File_Open(fn, TRUE, FALSE, FALSE);
-			_Files.push_back(f);
-			PdAbstractArray obj = GDS_Node_Path(GDS_File_Root(f), path, FALSE);
-			if (!obj || (GDS_Array_GetTotalCount(obj) != n)) break;
-			_Nodes.push_back(obj);
-		}
-		catch (...) { break; }  // e.g., too many open files
-	}
-}
-
-CThreadNodes::~CThreadNodes()
-{
-	for (size_t i=0; i < _Files.size(); i++)
-	{
-		try { GDS_File_Close(_Files[i]); } catch (...) { }
-	}
-}
-
-void CThreadNodes::ThreadProc(PdThread, int i, void *ptr)
-{
-	CThreadNodes &obj = *(CThreadNodes*)ptr;
-	(*obj._Proc)(obj._Nodes[i], i, obj._Param);
-}
-
-void CThreadNodes::Run(TProc proc, void *param)
-{
-	_Proc = proc; _Param = param;
-	// it waits for all threads, and then throws the first error
-	GDS_Parallel_RunThreads(ThreadProc, this, NumThread());
-}
-
-
 // CPositionCache
 
 /// the maximum number of positions in CPositionCache
@@ -1332,8 +1286,8 @@ void CPositionCache::MatchThread(PdAbstractArray node, int i, void *param)
 }
 
 void CPositionCache::FindMatchThread(const CChromIndex::TRangeList &rng,
-	const int q[], size_t nq, const C_BOOL *sel, const char *fn,
-	int num_thread, vector< vector<int> > &idx, vector< vector<int> > &pos)
+	const int q[], size_t nq, const C_BOOL *sel, int num_thread,
+	vector< vector<int> > &idx, vector< vector<int> > &pos)
 {
 	TMatchParam pm;
 	pm.q = q; pm.qe = q + nq; pm.sel = sel;
@@ -1365,7 +1319,7 @@ void CPositionCache::FindMatchThread(const CChromIndex::TRangeList &rng,
 	}
 	// at least one piece for each thread
 	const int n = pm.pieces.size();
-	CThreadNodes nodes(_Node, "position", fn, (num_thread < n) ? num_thread : n);
+	CThreadNodes nodes(_Node, (num_thread < n) ? num_thread : n);
 	pm.nthread = nodes.NumThread();
 	idx.resize(pm.nthread); pos.resize(pm.nthread);
 	nodes.Run(MatchThread, &pm);

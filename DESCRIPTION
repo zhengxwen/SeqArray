@@ -2,9 +2,9 @@ Package: SeqArray
 Type: Package
 Title: Data management of large-scale whole-genome sequence variant calls
         using GDS files
-Version: 1.55.2
-Date: 2026-12-22
-Depends: R (>= 3.5.0), gdsfmt (>= 1.50.3)
+Version: 1.55.3
+Date: 2026-12-29
+Depends: R (>= 3.5.0), gdsfmt (>= 1.50.4)
 Imports: methods, parallel, digest, S4Vectors, IRanges, GenomicRanges,
         Seqinfo, Biostrings
 LinkingTo: gdsfmt

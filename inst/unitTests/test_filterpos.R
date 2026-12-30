@@ -231,7 +231,8 @@ test_filterpos_duplicated_input <- function()
 }
 
 
-# create a GDS file with enough variants for multiple threads
+# create a GDS file with enough variants and compressed blocks for multiple
+#   threads
 .create_thread_gds <- function(fn, chr, pos, allele)
 {
     n <- length(pos)
@@ -243,13 +244,13 @@ test_filterpos_duplicated_input <- function()
     addfolder.gdsn(f, "genotype")
     add.gdsn(f, "sample.id", c("S1", "S2"))
     add.gdsn(f, "variant.id", seq_len(n), compress="LZ4_RA", closezip=TRUE)
-    add.gdsn(f, "position", pos, compress="LZMA_RA", closezip=TRUE)
+    add.gdsn(f, "position", pos, compress="ZIP_RA:16K", closezip=TRUE)
     add.gdsn(f, "chromosome", chr, compress="LZ4_RA", closezip=TRUE)
-    add.gdsn(f, "allele", allele, compress="LZMA_RA", closezip=TRUE)
+    add.gdsn(f, "allele", allele, compress="ZIP_RA:16K", closezip=TRUE)
     invisible()
 }
 
-test_filterpos_num_thread <- function()
+test_filterpos_nthread <- function()
 {
     set.seed(100)
     n <- 600000L
@@ -261,7 +262,7 @@ test_filterpos_num_thread <- function()
     i <- 300001:300100
     pos[i] <- rev(pos[i])
     allele <- paste0(c("A", "A", "AT"), ",", c("C", "G", "A"))
-    allele <- rep(allele, length.out=n)
+    allele <- sample(allele, n, replace=TRUE)
     fn <- tempfile(fileext=".gds")
     on.exit(unlink(fn))
     .create_thread_gds(fn, chr, pos, allele)
@@ -281,14 +282,14 @@ test_filterpos_num_thread <- function()
 
     # each time in a new file handle, or in the same one with the information
     #   of positions cached before
-    run <- function(num.thread, reopen, ...)
+    run <- function(nthread, reopen, ...)
     {
         f <- seqOpen(fn)
         on.exit(seqClose(f))
         if (!reopen)
-            seqSetFilterPos(f, "1", 100L, num.thread=num.thread, verbose=FALSE)
+            seqSetFilterPos(f, "1", 100L, nthread=nthread, verbose=FALSE)
         seqSetFilter(f, variant.sel=seq(1L, n, 2L), verbose=FALSE)
-        i <- seqSetFilterPos(f, ..., ret.idx=TRUE, num.thread=num.thread,
+        i <- seqSetFilterPos(f, ..., ret.idx=TRUE, nthread=nthread,
             verbose=FALSE)
         list(i, seqGetData(f, "$variant_index"))
     }
@@ -311,14 +312,14 @@ test_filterpos_num_thread <- function()
             for (nt in c(2L, 3L, 100L))
             {
                 v <- do.call(run, c(list(nt, reopen), args[[nm]]))
-                checkIdentical(v1, v, paste("num.thread:", nm, nt, reopen))
+                checkIdentical(v1, v, paste("nthread:", nm, nt, reopen))
             }
         }
     }
 
     # the additional file handles should be closed
     checkEquals(nrow(showfile.gds(verbose=FALSE)), NULL,
-        "num.thread: no file is open")
+        "nthread: no file is open")
 
     # one thread is used with a warning if the file is not read-only
     f <- seqOpen(fn, readonly=FALSE)
@@ -333,23 +334,23 @@ test_filterpos_num_thread <- function()
             })
         list(i, msg)
     }
-    v <- get_warn(num.thread=2L)
+    v <- get_warn(nthread=2L)
     i <- v[[1L]]
     checkIdentical(v[[2L]], paste("seqSetFilterPos() uses 1 thread,",
         "since the GDS file is not opened read-only."),
-        "num.thread: a warning for 1 thread")
-    checkTrue(is.null(get_warn(num.thread=1L)[[2L]]),
-        "num.thread: no warning if 1 thread is requested")
+        "nthread: a warning for 1 thread")
+    checkTrue(is.null(get_warn(nthread=1L)[[2L]]),
+        "nthread: no warning if 1 thread is requested")
     seqClose(f)
     checkIdentical(i, do.call(run, c(list(1L, TRUE), args$allele))[[1L]],
-        "num.thread: file not read-only")
+        "nthread: file not read-only")
 
     # invalid arguments
     f <- seqOpen(fn)
     on.exit(seqClose(f), add=TRUE)
     for (nt in list(0L, NA, "2", 1:2))
     {
-        checkException(seqSetFilterPos(f, "1", 1L, num.thread=nt,
+        checkException(seqSetFilterPos(f, "1", 1L, nthread=nt,
             verbose=FALSE), silent=TRUE)
     }
 

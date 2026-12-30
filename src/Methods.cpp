@@ -1417,12 +1417,12 @@ template<typename TIndex0, typename TIndex1> struct TFindMatch
 ///     TIndexOrder); the order of pos0 and pos1 is not checked in the loops
 /// node: GDS node for allele data
 /// need_i2: whether to return multiple matches for the same position
-/// fn, num_thread: read allele with multiple threads if fn is not NULL
+/// num_thread: the number of threads for reading allele
 /// Returns a list with i0, i1 and i2 integer vectors
 template<typename TIndex0, typename TIndex1> static SEXP find_match_index(
 	SEXP pos0, SEXP ref0, SEXP alt0, SEXP ord0, const TIndex0 &k0,
 	R_xlen_t n0, SEXP pos1, SEXP idx1, const TIndex1 &k1, SEXP node,
-	bool need_i2, const char *fn, int num_thread)
+	bool need_i2, int num_thread)
 {
 	const R_xlen_t n1 = XLENGTH(pos1);
 	const bool use_allele = !Rf_isNull(ref0) && !Rf_isNull(alt0);
@@ -1446,7 +1446,7 @@ template<typename TIndex0, typename TIndex1> static SEXP find_match_index(
 
 	// multiple threads are only used for reading allele; use fewer threads if
 	//     the variants are in a few chunks
-	if (!use_allele || !fn || (n1 <= 0)) num_thread = 1;
+	if (!use_allele || (n1 <= 0)) num_thread = 1;
 	if (num_thread > 1)
 	{
 		const C_Int32 n = (pm.i1[n1-1] - pm.i1[0]) /
@@ -1454,7 +1454,7 @@ template<typename TIndex0, typename TIndex1> static SEXP find_match_index(
 		if (num_thread > n) num_thread = n;
 		if (num_thread > n1) num_thread = n1;
 	}
-	CThreadNodes nodes(GDS_R_SEXP2Obj(node, TRUE), "allele", fn, num_thread);
+	CThreadNodes nodes(GDS_R_SEXP2Obj(node, TRUE), num_thread);
 	pm.Split(n0, n1, nodes.NumThread());
 	nodes.Run(TFindMatch<TIndex0, TIndex1>::Proc, &pm);
 
@@ -1485,14 +1485,11 @@ extern "C"
 /// ord1: order indices for pos1 (1-based, from R's order()), or NULL if pos1
 ///     is in ascending order
 /// multi_pos: whether to return multiple matches for the same position
-/// filename: the name of the GDS file to be opened again by the additional
-///     threads, or NULL for one thread
+/// num_thread: the number of threads for reading allele
 COREARRAY_DLL_EXPORT SEXP SEQ_FindMatchIndex(SEXP pos0,
 	SEXP ref0, SEXP alt0, SEXP ord0, SEXP pos1, SEXP idx1, SEXP ord1,
-	SEXP node, SEXP multi_pos, SEXP filename, SEXP num_thread)
+	SEXP node, SEXP multi_pos, SEXP num_thread)
 {
-	const char *fn = Rf_isNull(filename) ? NULL :
-		CHAR(STRING_ELT(filename, 0));
 	const int nt = Rf_asInteger(num_thread);
 	const bool need_i2 = Rf_asLogical(multi_pos) != FALSE;  // TRUE or NA
 	const bool sorted0 = Rf_isNull(ord0), sorted1 = Rf_isNull(ord1);
@@ -1505,16 +1502,16 @@ COREARRAY_DLL_EXPORT SEXP SEQ_FindMatchIndex(SEXP pos0,
 
 		if (sorted0 && sorted1)
 			rv_ans = find_match_index(pos0, ref0, alt0, ord0, ks, n0, pos1,
-				idx1, ks, node, need_i2, fn, nt);
+				idx1, ks, node, need_i2, nt);
 		else if (sorted0)
 			rv_ans = find_match_index(pos0, ref0, alt0, ord0, ks, n0, pos1,
-				idx1, k1, node, need_i2, fn, nt);
+				idx1, k1, node, need_i2, nt);
 		else if (sorted1)
 			rv_ans = find_match_index(pos0, ref0, alt0, ord0, k0, n0, pos1,
-				idx1, ks, node, need_i2, fn, nt);
+				idx1, ks, node, need_i2, nt);
 		else
 			rv_ans = find_match_index(pos0, ref0, alt0, ord0, k0, n0, pos1,
-				idx1, k1, node, need_i2, fn, nt);
+				idx1, k1, node, need_i2, nt);
 
 	COREARRAY_CATCH
 }

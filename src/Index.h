@@ -434,9 +434,9 @@ private:
 };
 
 
-/// The GDS node 'path' for reading with multiple threads: a GDS node should
-///     not be read by two threads at the same time, so each additional thread
-///     has its own handle of the same file, with its own nodes and decoders
+/// A GDS node for reading with multiple threads, using GDS_ParNode_*() in the
+///     gdsfmt package: the main thread uses the node, and each of the other
+///     threads has its own handle of the same file
 class COREARRAY_DLL_LOCAL CThreadNodes
 {
 public:
@@ -444,25 +444,22 @@ public:
 	///     not call any R function which allocates memory or gives an error
 	typedef void (*TProc)(PdAbstractArray node, int i, void *param);
 
-	/// constructor, called by the main thread; 'node' is used by the main
-	///     thread, and the file 'fn' is opened (read-only) for the others;
-	///     fewer threads are used if the file can not be opened again
-	CThreadNodes(PdAbstractArray node, const char *path, const char *fn,
-		int num_thread);
+	/// constructor, called by the main thread; fewer threads are used if the
+	///     node can not be read in parallel, or it has only a few compressed
+	///     blocks
+	CThreadNodes(PdAbstractArray node, int num_thread)
+		{ _Obj = GDS_ParNode_Init(node, num_thread); }
 	/// destructor, close the additional file handles
-	~CThreadNodes();
+	~CThreadNodes() { GDS_ParNode_Free(_Obj); }
 	/// the number of threads including the main thread
-	inline int NumThread() const { return _Nodes.size(); }
+	inline int NumThread() const { return GDS_ParNode_NumThread(_Obj); }
 	/// call proc(node, i, param) for i = 0, .., NumThread()-1, and wait for
 	///     all of the threads; the first error is thrown after they finish
-	void Run(TProc proc, void *param);
+	inline void Run(TProc proc, void *param)
+		{ GDS_ParNode_Run(_Obj, proc, param); }
 
 private:
-	vector<PdGDSFile> _Files;        ///< the additional file handles
-	vector<PdAbstractArray> _Nodes;  ///< the GDS node of each thread
-	TProc _Proc;    ///< used in Run()
-	void *_Param;   ///< used in Run()
-	static void ThreadProc(PdThread, int i, void *ptr);
+	PdParNode _Obj;  ///< the GDS node of each thread
 	// not copyable
 	CThreadNodes(const CThreadNodes &);
 	CThreadNodes &operator= (const CThreadNodes &);
@@ -505,10 +502,10 @@ public:
 	void FindMatch(C_Int32 start, C_Int32 end, const int q[], size_t nq,
 		const C_BOOL *sel, vector<int> &idx, vector<int> &pos);
 	/// the same as calling FindMatch() for each of the runs in 'rng' with up to
-	///     'num_thread' threads, 'fn' is the file name; the output of the i-th
-	///     thread is appended to idx[i] and pos[i], in the order of variants
+	///     'num_thread' threads; the output of the i-th thread is appended to
+	///     idx[i] and pos[i], in the order of variants
 	void FindMatchThread(const CChromIndex::TRangeList &rng, const int q[],
-		size_t nq, const C_BOOL *sel, const char *fn, int num_thread,
+		size_t nq, const C_BOOL *sel, int num_thread,
 		vector< vector<int> > &idx, vector< vector<int> > &pos);
 	/// the number of variants in a chunk
 	static const C_Int32 CHUNK_SIZE;

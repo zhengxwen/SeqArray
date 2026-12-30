@@ -332,7 +332,7 @@ seqSetFilterChrom <- function(object, include=NULL, is.num=NA,
 # Set a filter according to chromosomes, positions, ref & alt alleles
 #
 seqSetFilterPos <- function(object, chr, pos, ref=NULL, alt=NULL,
-    intersect=FALSE, multi.pos=TRUE, ret.idx=FALSE, num.thread=1L,
+    intersect=FALSE, multi.pos=TRUE, ret.idx=FALSE, nthread=1L,
     verbose=TRUE)
 {
     # check
@@ -353,13 +353,11 @@ seqSetFilterPos <- function(object, chr, pos, ref=NULL, alt=NULL,
     stopifnot(is.logical(intersect), length(intersect)==1L)
     stopifnot(is.logical(multi.pos), length(multi.pos)==1L)
     stopifnot(is.logical(ret.idx), length(ret.idx)==1L)
-    stopifnot(is.numeric(num.thread), length(num.thread)==1L,
-        is.finite(num.thread), num.thread >= 1L)
+    stopifnot(is.numeric(nthread), length(nthread)==1L,
+        is.finite(nthread), nthread >= 1L)
     stopifnot(is.logical(verbose), length(verbose)==1L)
 
-    # the file to be opened again by each additional thread, NULL for 1 thread
-    num.thread <- as.integer(num.thread)
-    thread_fn <- if (num.thread > 1L) .thread_filename(object)
+    nthread <- .check_nthread(object, as.integer(nthread))
 
     # input set
     pos <- as.integer(pos)
@@ -401,12 +399,12 @@ seqSetFilterPos <- function(object, chr, pos, ref=NULL, alt=NULL,
         p0 <- if (is.null(i_sub)) pos else pos[i_sub]
         if (anyNA(p0)) p0 <- p0[!is.na(p0)]
         p1 <- .Call(SEQ_FindPosition, object, as.character(chr1), p0,
-            intersect, thread_fn, num.thread)
+            intersect, nthread)
         i1 <- p1[[2L]]; p1 <- p1[[1L]]
         # match, no need to order the positions if they are in ascending order
         ord1 <- if (isFALSE(is.unsorted(p1))) NULL else order(p1)
         .Call(SEQ_FindMatchIndex, pos, ref, alt, i_sub, p1, i1, ord1,
-            node, multi.pos, thread_fn, num.thread)
+            node, multi.pos, nthread)
     })
 
     if (length(dd) == 1L)
@@ -442,20 +440,20 @@ seqSetFilterPos <- function(object, chr, pos, ref=NULL, alt=NULL,
 }
 
 
-# The file name for seqSetFilterPos() with multiple threads, since each thread
-#   needs its own file handle; or NULL for one thread with a warning, if the
-#   file could have data not saved yet, or is not a local file
-.thread_filename <- function(gdsfile)
+# The number of threads for seqSetFilterPos(), since each additional thread opens
+#   the file again; or one thread with a warning, if the file could have data not
+#   saved yet, or is not a local file
+.check_nthread <- function(gdsfile, nthread)
 {
-    fn <- gdsfile$filename
+    if (nthread <= 1L) return(1L)
     if (!isTRUE(gdsfile$readonly))
         s <- "the GDS file is not opened read-only"
-    else if (!file.exists(fn))
+    else if (!file.exists(gdsfile$filename))
         s <- "the GDS file is not a local file"
     else
-        return(fn)
+        return(nthread)
     warning("seqSetFilterPos() uses 1 thread, since ", s, ".", call.=FALSE)
-    NULL
+    1L
 }
 
 

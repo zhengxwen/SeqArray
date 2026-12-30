@@ -1398,12 +1398,11 @@ COREARRAY_DLL_EXPORT SEXP SEQ_ResetChrom(SEXP gdsfile)
 ///     order without NA), only the variants in the current filter if
 ///     intersect=TRUE; the positions are read piece by piece. Return a list of
 ///     the positions and the variant indices (starting from 1) in file order.
-///     The positions are read with multiple threads if num_thread > 1 and
-///     'fn' (the name of the GDS file to be opened again) is not NULL
+///     The positions are read with multiple threads if num_thread > 1
 COREARRAY_DLL_EXPORT SEXP SEQ_FindPosition(SEXP gdsfile, SEXP chrom, SEXP pos,
-	SEXP intersect, SEXP fn, SEXP num_thread)
+	SEXP intersect, SEXP num_thread)
 {
-	const int nthread = Rf_isNull(fn) ? 1 : Rf_asInteger(num_thread);
+	const int nthread = Rf_asInteger(num_thread);
 	COREARRAY_TRY
 		CFileInfo &File = GetFileInfo(gdsfile);
 		const C_BOOL *sel = NULL;
@@ -1420,7 +1419,7 @@ COREARRAY_DLL_EXPORT SEXP SEQ_FindPosition(SEXP gdsfile, SEXP chrom, SEXP pos,
 			if (nthread > 1)
 			{
 				Cache.FindMatchThread(it->second, INTEGER(pos), XLENGTH(pos),
-					sel, CHAR(STRING_ELT(fn, 0)), nthread, idx, bp);
+					sel, nthread, idx, bp);
 			} else {
 				vector<CChromIndex::TRange>::const_iterator p;
 				for (p=it->second.begin(); p != it->second.end(); p++)
@@ -1884,7 +1883,7 @@ COREARRAY_DLL_EXPORT void R_init_SeqArray(DllInfo *info)
 	extern SEXP SEQ_BApply_Variant(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 	extern SEXP SEQ_Unit_SlidingWindows(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 	extern SEXP SEQ_FindMatchIndex(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP,
-		SEXP, SEXP);
+		SEXP);
 
 	extern SEXP SEQ_bgzip_create(SEXP);
 	extern SEXP SEQ_bgzip_is(SEXP);
@@ -1987,11 +1986,11 @@ COREARRAY_DLL_EXPORT void R_init_SeqArray(DllInfo *info)
 		CALL(SEQ_GetData, 6),               CALL(SEQ_ListVarData, 2),
 		CALL(SEQ_Apply_Sample, 7),          CALL(SEQ_Apply_Variant, 7),
 		CALL(SEQ_BApply_Variant, 7),        CALL(SEQ_Unit_SlidingWindows, 7),
-		CALL(SEQ_FindMatchIndex, 11),
+		CALL(SEQ_FindMatchIndex, 10),
 
 		CALL(SEQ_ConvBED2GDS, 6),
 		CALL(SEQ_SelectFlag, 2),            CALL(SEQ_ResetChrom, 1),
-		CALL(SEQ_ResetPosition, 1),         CALL(SEQ_FindPosition, 6),
+		CALL(SEQ_ResetPosition, 1),         CALL(SEQ_FindPosition, 5),
 
 		CALL(SEQ_SetProcess, 3),            CALL(SEQ_SetProcessBlock, 2),
 		CALL(SEQ_AppendFill, 3),
