@@ -1201,14 +1201,33 @@ COREARRAY_DLL_EXPORT SEXP FC_SetPackedGenoSubsetVxS(SEXP geno_out,
 }
 
 
-/// the parameters of get_2b_geno_thread()
+} // extern "C"
+
+
+/// the parameters of the threads in SEQ_Get2bGeno()
 struct TGet2bGeno
 {
 	Rbyte *geno;       ///< the packed matrix
 	size_t nrow;       ///< the number of rows in 'geno'
 	size_t nsamp;      ///< the number of selected samples
 	bool samp_by_var;  ///< sample by variant, or variant by sample
-	vector< vector<int> > buf;  ///< the dosages of a variant for each thread
+	vector< vector<double> > buf;  ///< the dosages of a variant for each thread
+
+	// only used for annotation/format/DS
+	bool is_int;           ///< integers or real numbers
+	C_Int32 nsamp_all;     ///< the number of samples
+	C_BOOL *samp_sel;      ///< the selection of samples
+	vector<C_Int32> rows;  ///< the row of each selected variant, or -1 if no data
+	int unit;              ///< the variants with the same idx/unit in a thread
+
+	/// store the dosages of the idx-th selected variant
+	template<typename TYPE> void Set(C_Int64 idx, TYPE *ds)
+	{
+		if (samp_by_var)
+			packed_geno_SxV<TYPE>(geno + nrow * idx, ds, nsamp);
+		else
+			packed_geno_VxS<TYPE>(geno + (idx >> 2), ds, nsamp, nrow, idx & 0x03);
+	}
 };
 
 /// called by the i-th thread for the idx-th selected variant
@@ -1216,53 +1235,119 @@ static void get_2b_geno_thread(CApply_Variant_Dosage &Var, C_Int64 idx, int i,
 	void *param)
 {
 	TGet2bGeno &pm = *(TGet2bGeno*)param;
-	int *const buf = &pm.buf[i][0];
-	Rbyte *const buf8 = (Rbyte*)buf;
-	const bool is_int = Var.IsIntType();
-	if (is_int)
-		Var.ReadDosageAlt_p(buf);
-	else
-		Var.ReadDosageAlt_p(buf8);
-	if (pm.samp_by_var)
+	void *const buf = &pm.buf[i][0];
+	if (Var.IsIntType())
 	{
-		Rbyte *p = pm.geno + pm.nrow * idx;
-		if (is_int)
-			packed_geno_SxV<int>(p, buf, pm.nsamp);
-		else
-			packed_geno_SxV<Rbyte>(p, buf8, pm.nsamp);
+		Var.ReadDosageAlt_p((int*)buf);
+		pm.Set(idx, (int*)buf);
 	} else {
-		Rbyte *p = pm.geno + (idx >> 2);
-		if (is_int)
-			packed_geno_VxS<int>(p, buf, pm.nsamp, pm.nrow, idx & 0x03);
-		else
-			packed_geno_VxS<Rbyte>(p, buf8, pm.nsamp, pm.nrow, idx & 0x03);
+		Var.ReadDosageAlt_p((C_UInt8*)buf);
+		pm.Set(idx, (Rbyte*)buf);
 	}
 }
 
+/// called by the i-th thread to read annotation/format/DS
+static void get_2b_ds_thread(PdAbstractArray node, int i, void *param)
+{
+	TGet2bGeno &pm = *(TGet2bGeno*)param;
+	void *const buf = &pm.buf[i][0];
+	C_BOOL one = TRUE;
+	const C_BOOL *const sel[2] = { &one, pm.samp_sel };
+	// divide the selected variants evenly
+	const C_Int64 n = pm.rows.size(), nt = pm.buf.size();
+	const C_Int64 n_unit = (n + pm.unit - 1) / pm.unit;
+	C_Int64 end = n_unit * (i+1) / nt * pm.unit;
+	if (end > n) end = n;
+	for (C_Int64 idx = n_unit * i / nt * pm.unit; idx < end; idx++)
+	{
+		if (pm.rows[idx] < 0) continue;  // missing, since 'geno' has 0xFF
+		C_Int32 st[2] = { pm.rows[idx], 0 }, cnt[2] = { 1, pm.nsamp_all };
+		if (pm.is_int)
+		{
+			GDS_Array_ReadDataEx(node, st, cnt, sel, buf, svInt32);
+			pm.Set(idx, (int*)buf);
+		} else {
+			GDS_Array_ReadDataEx(node, st, cnt, sel, buf, svFloat64);
+			pm.Set(idx, (double*)buf);
+		}
+	}
+}
+
+/// get the GDS node of a FORMAT variable, and the row of each selected variant
+static PdAbstractArray get_2b_ds_init(CFileInfo &File, const char *varname,
+	int nthread, TGet2bGeno &pm)
+{
+	PdAbstractArray node = File.GetObj((string(varname) + "/data").c_str(), TRUE);
+	C_Int32 dim[2] = { 0, 0 };
+	if (GDS_Array_DimCnt(node) == 2) GDS_Array_GetDim(node, dim, 2);
+	if (dim[1] != File.SampleNum())
+		throw ErrSeqArray("Invalid dimension of '%s'.", varname);
+	const enum C_SVType sv = GDS_Array_GetSVType(node);
+	pm.is_int = COREARRAY_SV_INTEGER(sv);
+	if (pm.is_int ? GDS_R_Is_Logical(node) : !COREARRAY_SV_FLOAT(sv))
+		throw ErrSeqArray(ERR_PACKED_GENO_TYPE);
+	pm.nsamp_all = dim[1];
+	pm.samp_sel = File.Selection().pSample();
+	// the rows
+	CIndex &Index = VarGetStruct(File, varname, nthread).Index;
+	const C_BOOL *sel = File.Selection().pVariant();
+	const size_t n = File.VariantSelNum();
+	pm.rows.reserve(n);
+	for (size_t i=File.Selection().varStart; pm.rows.size() < n; i++)
+	{
+		if (!sel[i]) continue;
+		C_Int64 row;
+		int num;
+		Index.GetInfo(i, row, num);
+		if (num > 1) throw ErrSeqArray(ERR_PACKED_GENO_N);
+		pm.rows.push_back((num > 0) ? row : -1);
+	}
+	return node;
+}
+
+
+extern "C"
+{
+
 /// fill a 2-bit packed matrix with the dosages of alternative alleles
-///     ($dosage_alt2) using multiple threads; 'geno' is filled with 0xFF before
-COREARRAY_DLL_EXPORT SEXP SEQ_Get2bGeno(SEXP gdsfile, SEXP geno,
+///     ('varname' is $dosage_alt2 or annotation/format/DS) using multiple
+///     threads; 'geno' is filled with 0xFF before
+COREARRAY_DLL_EXPORT SEXP SEQ_Get2bGeno(SEXP gdsfile, SEXP varname, SEXP geno,
 	SEXP samp_by_var, SEXP num_thread)
 {
 	COREARRAY_TRY
 		CFileInfo &File = GetFileInfo(gdsfile);
+		const char *varnm = CHAR(STRING_ELT(varname, 0));
+		int nthread = Rf_asInteger(num_thread);
 		TGet2bGeno pm;
 		pm.geno = RAW(geno);
 		pm.nrow = INTEGER(GET_DIM(geno))[0];
 		pm.nsamp = File.SampleSelNum();
 		pm.samp_by_var = Rf_asLogical(samp_by_var) == TRUE;
+		// a byte has 4 variants if variant by sample, so the 4 variants should be
+		//     in the same thread
+		pm.unit = pm.samp_by_var ? 1 : 4;
 		const size_t n = File.VariantSelNum();
 		const size_t nr = ((pm.samp_by_var ? pm.nsamp : n) + 3) / 4;
 		const size_t nc = pm.samp_by_var ? n : pm.nsamp;
 		if ((nr > pm.nrow) || ((size_t)INTEGER(GET_DIM(geno))[1] != nc))
 			throw ErrSeqArray(ERR_PACKED_GENO_N);
-		if ((pm.nsamp > 0) && (n > 0))
+		// an R error does not close the additional files, so no R function is
+		//     called when they are open
+		if ((pm.nsamp <= 0) || (n <= 0))
 		{
-			CGenoThreads threads(File, NA_INTEGER, Rf_asInteger(num_thread));
-			pm.buf.resize(threads.NumThread(), vector<int>(pm.nsamp));
-			// a byte has 4 variants if variant by sample, so the 4 variants
-			//     should be in the same thread
-			threads.Run(get_2b_geno_thread, &pm, pm.samp_by_var ? 1 : 4);
+			// do nothing
+		} else if (strcmp(varnm, "$dosage_alt2") == 0)
+		{
+			CGenoThreads threads(File, NA_INTEGER, nthread);
+			pm.buf.resize(threads.NumThread(), vector<double>(pm.nsamp));
+			threads.Run(get_2b_geno_thread, &pm, pm.unit);
+		} else {
+			PdAbstractArray node = get_2b_ds_init(File, varnm, nthread, pm);
+			if ((size_t)nthread > n) nthread = n;
+			CThreadNodes nodes(node, nthread);
+			pm.buf.resize(nodes.NumThread(), vector<double>(pm.nsamp));
+			nodes.Run(get_2b_ds_thread, &pm);
 		}
 	COREARRAY_CATCH
 }

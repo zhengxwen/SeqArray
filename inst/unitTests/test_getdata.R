@@ -363,7 +363,10 @@ test_genotype_nthread <- function()
 
         # invalid arguments
         checkException(seqGet2bGeno(f, nthread=0L), silent=TRUE)
+        for (p in list(0L, NA_integer_, 1:2))
+            checkException(seqGet2bGeno(f, parallel=p), silent=TRUE)
         checkException(seqGet2bGeno(f, parallel=2L, nthread=2L), silent=TRUE)
+        checkException(seqGet2bGeno(f, parallel=TRUE, nthread=2L), silent=TRUE)
         seqClose(f)
         unlink(fn)
     }
@@ -378,6 +381,9 @@ test_genotype_nthread <- function()
             paste("nthread: example,", nm))
     }
     checkIdentical(seqGet2bGeno(f), seqGet2bGeno(f, nthread=4L))
+    # a number in 'parallel' is the number of threads
+    for (p in list(1L, 2, 4L))
+        checkIdentical(seqGet2bGeno(f), seqGet2bGeno(f, parallel=p))
     # sparse and dense matrices
     m1 <- seqGetData(f, "$dosage_alt", nthread=4L)
     m2 <- as.matrix(seqGetData(f, "$dosage_sp", nthread=4L))
@@ -518,6 +524,77 @@ test_phase_format_nthread <- function()
     seqClose(f)
     on.exit(unlink(fn))
     checkIdentical(.gd_num_file(), num_file, "nthread: no file is open")
+
+    invisible()
+}
+
+
+test_2bgeno_ds_nthread <- function()
+{
+    set.seed(1000L)
+    n <- 5002L
+    nsamp <- 61L
+    fn <- tempfile(fileext=".gds")
+    on.exit(unlink(fn))
+    num_file <- .gd_num_file()
+
+    # no genotype but annotation/format/DS; no data for some variants
+    num <- rbinom(n, 1L, 0.9)
+    ds <- round(runif(nsamp*sum(num), 0, 2), 2L)
+    ds[sample.int(length(ds), 1000L)] <- NA
+    val <- list(packedreal16=ds, float32=ds, sp.real32=ifelse(ds < 1, 0, ds),
+        int32=as.integer(round(ds)), logical=(ds > 1))
+    for (st in names(val))
+    {
+        f <- createfn.gds(fn)
+        put.attr.gdsn(f$root, "FileFormat", "SEQ_ARRAY")
+        put.attr.gdsn(f$root, "FileVersion", "v1.0")
+        addfolder.gdsn(f, "description")
+        add.gdsn(f, "sample.id", seq_len(nsamp))
+        add.gdsn(f, "variant.id", seq_len(n))
+        add.gdsn(f, "position", seq_len(n))
+        add.gdsn(f, "chromosome", rep("1", n))
+        add.gdsn(f, "allele", rep("A,C", n))
+        addfolder.gdsn(f, "genotype")
+        nd <- addfolder.gdsn(f, "annotation")
+        addfolder.gdsn(nd, "info")
+        nd <- addfolder.gdsn(addfolder.gdsn(nd, "format"), "DS")
+        suppressWarnings(add.gdsn(nd, "data", matrix(val[[st]], nrow=nsamp),
+            storage=st, compress="ZIP_RA:16K", closezip=TRUE))
+        add.gdsn(nd, "@data", num, storage="bit1", visible=FALSE)
+        closefn.gds(f)
+
+        f <- seqOpen(fn)
+        if (st == "logical")
+        {
+            # not a valid type
+            for (nt in c(1L, 4L))
+                checkException(seqGet2bGeno(f, nthread=nt), silent=TRUE)
+            seqClose(f)
+            next
+        }
+        for (v in list(seq_len(n), 1001:3003, sort(sample.int(n, 9L)), n,
+            integer()))
+        {
+            for (s in list(seq_len(nsamp), c(2L, 5:20, 60L)))
+            {
+                seqSetFilter(f, sample.sel=s, variant.sel=v, verbose=FALSE)
+                for (b in c(TRUE, FALSE))
+                {
+                    g <- seqGet2bGeno(f, b, ext_nbyte=1L)
+                    for (nt in c(2L, 8L))
+                    {
+                        checkIdentical(g, seqGet2bGeno(f, b, ext_nbyte=1L,
+                            nthread=nt), paste("nthread: DS", st, nt))
+                    }
+                    checkIdentical(g, seqGet2bGeno(f, b, ext_nbyte=1L,
+                        parallel=3L), paste("parallel: DS", st))
+                }
+            }
+        }
+        seqClose(f)
+        checkIdentical(.gd_num_file(), num_file, "nthread: no file is open")
+    }
 
     invisible()
 }

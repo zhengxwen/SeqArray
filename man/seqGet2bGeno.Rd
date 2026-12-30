@@ -13,17 +13,17 @@ seqGet2bGeno(gdsfile, samp_by_var=TRUE, ext_nbyte=0L, parallel=FALSE,
     \item{samp_by_var}{if \code{TRUE}, return a sample-by-variant matrix;
         otherwise, return a variant-by-sample matrix}
     \item{ext_nbyte}{additional \code{ext_nbyte} row(s) with missing genotypes}
-    \item{parallel}{\code{FALSE} (serial processing), \code{TRUE} (multicore
-        processing), numeric value or other value; \code{parallel} is passed
-        to the argument \code{cl} in \code{\link{seqParallel}}, see
-        \code{\link{seqParallel}} for more details.}
+    \item{parallel}{deprecated, please use \code{nthread} instead. A numeric
+        value is treated as \code{nthread}; \code{TRUE} or other value is passed
+        to the argument \code{cl} in \code{\link{seqParallel}} for multiple
+        processes}
     \item{verbose}{if \code{TRUE}, show progress information; no progress is
         shown if \code{nthread > 1}}
     \item{nthread}{the number of threads in the current R process, \code{1L}
         by default; it should be 1 if \code{parallel} is used. Compared with
-        \code{parallel}, no other R process is needed and the output matrix is
-        filled directly. See \code{\link{seqGetData}} for when only one thread
-        is used}
+        multiple processes, no other R process is needed and the output matrix
+        is filled directly. See \code{\link{seqGetData}} for when only one
+        thread is used}
 }
 \value{
     Return a RAW matrix.

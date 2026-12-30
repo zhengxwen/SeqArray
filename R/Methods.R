@@ -1343,10 +1343,6 @@ seqGet2bGeno <- function(gdsfile, samp_by_var=TRUE, ext_nbyte=0L,
     stopifnot(is.logical(verbose), length(verbose)==1L)
     stopifnot(is.numeric(nthread), length(nthread)==1L, is.finite(nthread),
         nthread >= 1L)
-    parallel <- .McoreParallel(parallel)
-    njobs <- .NumParallel(parallel)
-    if (njobs > 1L && nthread > 1L)
-        stop("'nthread' should be 1 when 'parallel' is used.")
 
     # get gds node
     nd <- index.gdsn(gdsfile, "genotype/data", silent=TRUE)
@@ -1356,6 +1352,20 @@ seqGet2bGeno <- function(gdsfile, samp_by_var=TRUE, ext_nbyte=0L,
         varnm <- "annotation/format/DS"
     else
         stop("No 'genotype' or 'annotation/format/DS' is available.")
+
+    # a number is the number of threads instead of processes
+    err <- "'nthread' should be 1 when 'parallel' is used."
+    if (is.numeric(parallel))
+    {
+        if (length(parallel)!=1L || !is.finite(parallel) || parallel<1L)
+            stop("'parallel' should be a positive integer, TRUE/FALSE or a cluster.")
+        if (parallel > 1L && nthread > 1L) stop(err)
+        nthread <- max(nthread, parallel)
+        parallel <- FALSE
+    }
+    parallel <- .McoreParallel(parallel)
+    njobs <- .NumParallel(parallel)
+    if (njobs > 1L && nthread > 1L) stop(err)
 
     # get num of samples and variants
     dm <- .seldim(gdsfile)
@@ -1375,10 +1385,10 @@ seqGet2bGeno <- function(gdsfile, samp_by_var=TRUE, ext_nbyte=0L,
         # sequential processing
         gm <- matrix(as.raw(0xFF), nrow=nr, ncol=nc)
         if (nsamp<=0L || nvar<=0L) return(gm)
-        if (nthread > 1L && varnm == "$dosage_alt2")
+        if (nthread > 1L)
         {
             # multiple threads
-            .Call(SEQ_Get2bGeno, gdsfile, gm, isTRUE(samp_by_var),
+            .Call(SEQ_Get2bGeno, gdsfile, varnm, gm, isTRUE(samp_by_var),
                 as.integer(nthread))
         } else {
             # initialize
@@ -1393,7 +1403,7 @@ seqGet2bGeno <- function(gdsfile, samp_by_var=TRUE, ext_nbyte=0L,
     } else {
         # multicore processing
         # initialize
-        if (is.numeric(parallel) || isTRUE(parallel))
+        if (isTRUE(parallel))
         {
             parallel <- makeCluster(njobs)
             on.exit(stopCluster(parallel), add=TRUE)
