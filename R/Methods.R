@@ -1334,7 +1334,7 @@ seqGetAF_AC_Missing <- function(gdsfile, minor=FALSE, alt=FALSE, ns=FALSE,
 }
 
 seqGet2bGeno <- function(gdsfile, samp_by_var=TRUE, ext_nbyte=0L,
-    parallel=FALSE, verbose=FALSE, nthread=1L)
+    parallel=FALSE, nthread=1L, verbose=FALSE)
 {
     # check
     if (is.character(gdsfile))

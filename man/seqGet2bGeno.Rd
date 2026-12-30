@@ -6,7 +6,7 @@
 }
 \usage{
 seqGet2bGeno(gdsfile, samp_by_var=TRUE, ext_nbyte=0L, parallel=FALSE,
-    verbose=FALSE, nthread=1L)
+    nthread=1L, verbose=FALSE)
 }
 \arguments{
     \item{gdsfile}{a \code{\link{SeqVarGDSClass}} object or a GDS file name}
@@ -17,13 +17,13 @@ seqGet2bGeno(gdsfile, samp_by_var=TRUE, ext_nbyte=0L, parallel=FALSE,
         value is treated as \code{nthread}; \code{TRUE} or other value is passed
         to the argument \code{cl} in \code{\link{seqParallel}} for multiple
         processes}
-    \item{verbose}{if \code{TRUE}, show progress information; no progress is
-        shown if \code{nthread > 1}}
     \item{nthread}{the number of threads in the current R process, \code{1L}
         by default; it should be 1 if \code{parallel} is used. Compared with
         multiple processes, no other R process is needed and the output matrix
         is filled directly. See \code{\link{seqGetData}} for when only one
         thread is used}
+    \item{verbose}{if \code{TRUE}, show progress information; no progress is
+        shown if \code{nthread > 1}}
 }
 \value{
     Return a RAW matrix.
