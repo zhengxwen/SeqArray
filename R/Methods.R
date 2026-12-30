@@ -106,7 +106,7 @@ setMethod("seqClose", signature(object="SeqVarGDSClass"),
 gds_set_filter_any <- function(object, variant.sel, sample.sel=NULL,
     variant.id=NULL, sample.id=NULL,
     action=c("set", "intersect", "push", "push+set", "push+intersect", "pop"),
-    ret.idx=FALSE, warn=TRUE, verbose=TRUE)
+    ret.idx=FALSE, warn=TRUE, nthread=1L, verbose=TRUE)
 {
     # check
     if (missing(variant.sel)) variant.sel <- NULL
@@ -114,6 +114,7 @@ gds_set_filter_any <- function(object, variant.sel, sample.sel=NULL,
     stopifnot(is.logical(ret.idx), length(ret.idx)==1L)
     stopifnot(is.logical(warn), length(warn)==1L)
     stopifnot(is.logical(verbose), length(verbose)==1L)
+    nthread <- .check_nthread(object, nthread, "seqSetFilter")
 
     # action behavior
     setflag <- FALSE
@@ -178,9 +179,13 @@ gds_set_filter_any <- function(object, variant.sel, sample.sel=NULL,
     {
         stopifnot(is.vector(variant.id))
         stopifnot(is.numeric(variant.id) | is.character(variant.id))
-        .Call(SEQ_SetSpaceVariant, object, variant.id, setflag, verbose)
+        .Call(SEQ_SetSpaceVariant, object, variant.id, setflag, verbose,
+            nthread)
         if (ret.idx)
-            ii_var <- match(variant.id, seqGetData(object, "variant.id"))
+        {
+            ii_var <- match(variant.id, seqGetData(object, "variant.id",
+                nthread=nthread))
+        }
     } else if (!is.null(variant.sel))
     {
         stopifnot(is.vector(variant.sel))
@@ -197,7 +202,7 @@ gds_set_filter_any <- function(object, variant.sel, sample.sel=NULL,
         if (is.null(sample.id) & is.null(sample.sel))
         {
             .Call(SEQ_SetSpaceSample, object, NULL, setflag, verbose)
-            .Call(SEQ_SetSpaceVariant, object, NULL, setflag, verbose)
+            .Call(SEQ_SetSpaceVariant, object, NULL, setflag, verbose, 1L)
         }
     }
 
@@ -214,7 +219,7 @@ setMethod("seqSetFilter",
 
 
 gds_set_filter_granges <- function(object, variant.sel, rm.txt="chr",
-    intersect=FALSE, verbose=TRUE)
+    intersect=FALSE, nthread=1L, verbose=TRUE)
 {
     z <- seqnames(variant.sel)
     levels(z) <- sub(rm.txt, "", levels(z))
@@ -224,7 +229,7 @@ gds_set_filter_granges <- function(object, variant.sel, rm.txt="chr",
         from.bp = BiocGenerics::start(variant.sel),
         to.bp   = BiocGenerics::end(variant.sel),
         intersect = intersect,
-        verbose = verbose)
+        nthread = nthread, verbose = verbose)
     invisible()
 }
 
@@ -234,9 +239,10 @@ setMethod("seqSetFilter",
 
 
 gds_set_filter_grangeslist <- function(object, variant.sel, rm.txt="chr",
-    intersect=FALSE, verbose=TRUE)
+    intersect=FALSE, nthread=1L, verbose=TRUE)
 {
-    seqSetFilter(object, unlist(variant.sel), rm.txt, intersect, verbose)
+    seqSetFilter(object, unlist(variant.sel), rm.txt=rm.txt,
+        intersect=intersect, nthread=nthread, verbose=verbose)
     invisible()
 }
 
@@ -246,7 +252,7 @@ setMethod("seqSetFilter",
 
 
 gds_set_filter_iranges <- function(object, variant.sel, chr,
-    intersect=FALSE, verbose=TRUE)
+    intersect=FALSE, nthread=1L, verbose=TRUE)
 {
     stopifnot(is.vector(chr))
     if (length(chr) > 1L)
@@ -259,7 +265,7 @@ gds_set_filter_iranges <- function(object, variant.sel, chr,
         from.bp = BiocGenerics::start(variant.sel),
         to.bp   = BiocGenerics::end(variant.sel),
         intersect = intersect,
-        verbose = verbose)
+        nthread = nthread, verbose = verbose)
     invisible()
 }
 
@@ -297,7 +303,7 @@ seqResetFilter <- function(object, sample=TRUE, variant=TRUE, verbose=TRUE)
     if (sample)
         .Call(SEQ_SetSpaceSample, object, NULL, FALSE, verbose)
     if (variant)
-        .Call(SEQ_SetSpaceVariant, object, NULL, FALSE, verbose)
+        .Call(SEQ_SetSpaceVariant, object, NULL, FALSE, verbose, 1L)
 
     invisible()
 }
@@ -308,7 +314,7 @@ seqResetFilter <- function(object, sample=TRUE, variant=TRUE, verbose=TRUE)
 # Set a filter according to specified chromosomes
 #
 seqSetFilterChrom <- function(object, include=NULL, is.num=NA,
-    from.bp=NULL, to.bp=NULL, intersect=FALSE, verbose=TRUE)
+    from.bp=NULL, to.bp=NULL, intersect=FALSE, nthread=1L, verbose=TRUE)
 {
     # check
     stopifnot(inherits(object, "SeqVarGDSClass"))
@@ -318,10 +324,11 @@ seqSetFilterChrom <- function(object, include=NULL, is.num=NA,
     stopifnot(is.null(to.bp) | is.numeric(to.bp))
     stopifnot(is.logical(intersect), length(intersect)==1L)
     stopifnot(is.logical(verbose), length(verbose)==1L)
+    nthread <- .check_nthread(object, nthread, "seqSetFilterChrom")
 
     # call C function
     .Call(SEQ_SetSpaceChrom, object, include, is.num, from.bp, to.bp, intersect,
-        verbose)
+        verbose, nthread)
 
     invisible()
 }
@@ -353,11 +360,8 @@ seqSetFilterPos <- function(object, chr, pos, ref=NULL, alt=NULL,
     stopifnot(is.logical(intersect), length(intersect)==1L)
     stopifnot(is.logical(multi.pos), length(multi.pos)==1L)
     stopifnot(is.logical(ret.idx), length(ret.idx)==1L)
-    stopifnot(is.numeric(nthread), length(nthread)==1L,
-        is.finite(nthread), nthread >= 1L)
     stopifnot(is.logical(verbose), length(verbose)==1L)
-
-    nthread <- .check_nthread(object, as.integer(nthread))
+    nthread <- .check_nthread(object, nthread, "seqSetFilterPos")
 
     # input set
     pos <- as.integer(pos)
@@ -440,11 +444,14 @@ seqSetFilterPos <- function(object, chr, pos, ref=NULL, alt=NULL,
 }
 
 
-# The number of threads for seqSetFilterPos(), since each additional thread opens
+# The number of threads for seqSetFilter*(), since each additional thread opens
 #   the file again; or one thread with a warning, if the file could have data not
 #   saved yet, or is not a local file
-.check_nthread <- function(gdsfile, nthread)
+.check_nthread <- function(gdsfile, nthread, fun)
 {
+    stopifnot(is.numeric(nthread), length(nthread)==1L, is.finite(nthread),
+        nthread >= 1L)
+    nthread <- as.integer(nthread)
     if (nthread <= 1L) return(1L)
     if (!isTRUE(gdsfile$readonly))
         s <- "the GDS file is not opened read-only"
@@ -452,7 +459,7 @@ seqSetFilterPos <- function(object, chr, pos, ref=NULL, alt=NULL,
         s <- "the GDS file is not a local file"
     else
         return(nthread)
-    warning("seqSetFilterPos() uses 1 thread, since ", s, ".", call.=FALSE)
+    warning(fun, "() uses 1 thread, since ", s, ".", call.=FALSE)
     1L
 }
 
@@ -511,15 +518,17 @@ seqSetFilterCond <- function(gdsfile, maf=NaN, mac=1L, missing.rate=NaN,
 #######################################################################
 # Set a filter with RS ID (stored in annotation/id)
 #
-seqSetFilterAnnotID <- function(object, id, ret.idx=FALSE, verbose=TRUE)
+seqSetFilterAnnotID <- function(object, id, ret.idx=FALSE, nthread=1L,
+    verbose=TRUE)
 {
     # check
     stopifnot(inherits(object, "SeqVarGDSClass"))
     stopifnot(is.character(id))
     stopifnot(is.logical(ret.idx), length(ret.idx)==1L)
+    nthread <- .check_nthread(object, nthread, "seqSetFilterAnnotID")
     # call C function, return match(id, seqGetData(object, "annotation/id"))
     #   if ret.idx=TRUE (NA is treated as FALSE)
-    rv <- .Call(SEQ_SetSpaceAnnotID, object, id, ret.idx, verbose)
+    rv <- .Call(SEQ_SetSpaceAnnotID, object, id, ret.idx, verbose, nthread)
     # output
     if (isTRUE(ret.idx)) rv else invisible()
 }

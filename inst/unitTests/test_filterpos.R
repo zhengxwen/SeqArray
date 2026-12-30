@@ -356,3 +356,109 @@ test_filterpos_nthread <- function()
 
     invisible()
 }
+
+
+test_setfilter_nthread <- function()
+{
+    set.seed(100)
+    n <- 600000L
+    chr <- rep(c("1", "2", "1"), c(300000L, 100001L, 199999L))
+    pos <- sort(sample.int(3000000L, n, replace=TRUE))
+    # positions not in ascending order
+    i <- 300001:400001
+    pos[i] <- sample(pos[i])
+    rsid <- paste0("rs", sample.int(400000L, n, replace=TRUE))
+    rsid[sample.int(n, 1000L)] <- "."
+    fn <- tempfile(fileext=".gds")
+    on.exit(unlink(fn))
+    .create_thread_gds(fn, chr, pos, rep("A,C", n))
+    # the variant IDs are not in ascending order
+    var_id <- sample.int(n)
+    f <- openfn.gds(fn, readonly=FALSE)
+    add.gdsn(f, "variant.id", var_id, compress="ZIP_RA:16K", closezip=TRUE,
+        replace=TRUE)
+    nd <- addfolder.gdsn(f, "annotation")
+    add.gdsn(nd, "id", rsid, compress="ZIP_RA:16K", closezip=TRUE)
+    addfolder.gdsn(nd, "info")
+    closefn.gds(f)
+
+    num_file <- function()
+        if (dir.exists("/dev/fd")) length(dir("/dev/fd")) else NA_integer_
+    n_file <- num_file()
+    f <- seqOpen(fn)
+    v <- c(sample(var_id, 50000L), -1L, NA, n + 1L)
+    x <- c(sample(rsid, 20000L), ".", "", NA, "none")
+    x_na <- x
+    x_na[x %in% c(".", "")] <- NA
+    from <- sort(sample.int(3000000L, 500L))
+    gr <- GenomicRanges::GRanges(rep(c("chr1", "chr2"), 250L),
+        IRanges::IRanges(from, width=100L))
+    in_gr <- rep(FALSE, n)
+    for (k in seq_along(from))
+    {
+        in_gr <- in_gr | (chr == c("2", "1")[k %% 2L + 1L] & pos >= from[k] &
+            pos <= from[k] + 99L)
+    }
+    cur <- seq(1L, n, 3L)    # the current filter
+    idx <- function() seqGetData(f, "$variant_index")
+
+    for (nt in c(1L, 2L, 8L))
+    {
+        msg <- paste("nthread:", nt)
+        for (s in c("set", "intersect"))
+        {
+            base <- if (s == "set") seq_len(n) else cur
+            st <- function() seqSetFilter(f, variant.sel=cur, verbose=FALSE)
+            # variant.id
+            st()
+            z <- seqSetFilter(f, variant.id=v, action=s, ret.idx=TRUE,
+                verbose=FALSE, nthread=nt)
+            i <- base[var_id[base] %in% v]
+            checkIdentical(idx(), i, msg)
+            checkIdentical(z$variant_idx, match(v, var_id[i]), msg)
+            st()
+            seqSetFilter(f, variant.id=as.double(v), action=s, verbose=FALSE,
+                nthread=nt)
+            checkIdentical(idx(), i, msg)
+            # GRanges and a region
+            st()
+            seqSetFilter(f, gr, intersect=(s == "intersect"), verbose=FALSE,
+                nthread=nt)
+            checkIdentical(idx(), base[in_gr[base]], msg)
+            st()
+            seqSetFilterChrom(f, c("1", "2"), from.bp=c(1000000L, NA),
+                to.bp=c(1200000L, 1600000L), intersect=(s == "intersect"),
+                verbose=FALSE, nthread=nt)
+            i <- (chr == "1" & pos >= 1000000L & pos <= 1200000L) |
+                (chr == "2" & pos <= 1600000L)
+            checkIdentical(idx(), base[i[base]], msg)
+        }
+        # annotation/id
+        z <- seqSetFilterAnnotID(f, x, ret.idx=TRUE, verbose=FALSE, nthread=nt)
+        i <- which(rsid %in% x_na[!is.na(x_na)])
+        checkIdentical(idx(), i, msg)
+        checkIdentical(z, match(x_na, rsid[i]), msg)
+        # reset, so the information of positions is not cached
+        seqClose(f)
+        f <- seqOpen(fn)
+    }
+    checkException(seqSetFilter(f, variant.id=1L, nthread=0L), silent=TRUE)
+    checkException(seqSetFilterChrom(f, "1", nthread=NA), silent=TRUE)
+    checkException(seqSetFilterAnnotID(f, "rs1", nthread="2"), silent=TRUE)
+    seqClose(f)
+    checkIdentical(num_file(), n_file, "nthread: no file is open")
+
+    # one thread is used with a warning if the file is not read-only
+    f <- seqOpen(fn, readonly=FALSE)
+    on.exit(seqClose(f), add=TRUE, after=FALSE)
+    old <- options(warn=2L)
+    on.exit(options(old), add=TRUE)
+    checkException(seqSetFilterAnnotID(f, "rs1", verbose=FALSE, nthread=2L),
+        silent=TRUE)
+    checkException(seqSetFilter(f, variant.id=1L, verbose=FALSE, nthread=2L),
+        silent=TRUE)
+    seqSetFilter(f, variant.id=5L, verbose=FALSE)
+    checkIdentical(idx(), which(var_id == 5L))
+
+    invisible()
+}

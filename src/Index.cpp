@@ -1181,11 +1181,50 @@ void CPositionCache::Read(C_Int32 start, C_Int32 len, const C_BOOL *sel,
 	}
 }
 
+bool CPositionCache::RangeOverlap(const vector<int> &rs, const vector<int> &re,
+	const TMinMax &mm, size_t &k)
+{
+	// the ranges are sorted and not overlapping
+	k = std::lower_bound(re.begin(), re.end(), mm.Min) - re.begin();
+	return (k < re.size()) && (rs[k] <= mm.Max);
+}
+
+void CPositionCache::RangePiece(const C_Int32 *p, C_Int32 st, C_Int32 ed,
+	const TMinMax &mm, const vector<int> &rs, const vector<int> &re, size_t k,
+	CRangeSet &rng, const C_BOOL *sel, C_BOOL *flag)
+{
+	const size_t nrng = rs.size();
+	if (mm.Sorted)
+	{
+		// positions in ascending order, move forward along the positions and
+		//     the ranges together (sorted and not overlapping), the positions
+		//     in each range are found by binary search
+		const C_Int32 *pe = p + (ed - st), *pp = p;
+		for (; (k < nrng) && (pp < pe); k++)
+		{
+			pp = std::lower_bound(pp, pe, rs[k]);
+			const C_Int32 *q = std::upper_bound(pp, pe, re[k]);
+			for (C_Int32 i=st+(pp-p); pp < q; pp++, i++)
+				if (!sel || sel[i]) flag[i] = TRUE;
+		}
+	} else if (nrng == 1)
+	{
+		// only one range, optimized for this situation
+		const int r1 = rs[0], r2 = re[0];
+		for (C_Int32 i=st; i < ed; i++, p++)
+			if ((!sel || sel[i]) && (r1 <= *p) && (*p <= r2))
+				flag[i] = TRUE;
+	} else {
+		for (C_Int32 i=st; i < ed; i++, p++)
+			if ((!sel || sel[i]) && rng.IsIncluded(*p))
+				flag[i] = TRUE;
+	}
+}
+
 void CPositionCache::FindInRange(C_Int32 start, C_Int32 end, CRangeSet &rng,
 	const C_BOOL *sel, C_BOOL *flag)
 {
 	if ((start >= end) || (rng.Size() <= 0)) return;
-	// the ranges are sorted and not overlapping
 	const size_t nrng = rng.Size();
 	vector<int> rs(nrng), re(nrng);
 	rng.GetRanges(&rs[0], &re[0]);
@@ -1195,46 +1234,107 @@ void CPositionCache::FindInRange(C_Int32 start, C_Int32 end, CRangeSet &rng,
 		const C_Int32 cst = (start / POS_CACHE_SIZE) * POS_CACHE_SIZE;
 		const C_Int32 ed = (end - cst > POS_CACHE_SIZE) ?
 			(cst + POS_CACHE_SIZE) : end;
-		// whether a range overlaps [minimum, maximum] of the variants
+		// whether a range overlaps [minimum, maximum] of the variants, and
+		//     there is a selected variant
 		const TMinMax &mm = MinMax(start, ed);
-		vector<int>::const_iterator k =
-			std::lower_bound(re.begin(), re.end(), mm.Min);
-		bool flag_read = (k != re.end()) && (rs[k - re.begin()] <= mm.Max);
-		// whether there is a selected variant
-		if (flag_read && sel)
-			flag_read = (VEC_BOOL_FIND_TRUE(sel + start, sel + ed) < sel + ed);
-		if (flag_read)
+		size_t k;
+		if (RangeOverlap(rs, re, mm, k) && (!sel ||
+			(VEC_BOOL_FIND_TRUE(sel + start, sel + ed) < sel + ed)))
 		{
-			const C_Int32 *p = Positions(start, ed);
-			if (mm.Sorted)
-			{
-				// positions in ascending order, move forward along the
-				//     positions and the ranges together (sorted and not
-				//     overlapping), the positions in each range are found
-				//     by binary search
-				const C_Int32 *pe = p + (ed - start), *pp = p;
-				for (size_t j=k-re.begin(); (j < nrng) && (pp < pe); j++)
-				{
-					pp = std::lower_bound(pp, pe, rs[j]);
-					const C_Int32 *q = std::upper_bound(pp, pe, re[j]);
-					for (C_Int32 i=start+(pp-p); pp < q; pp++, i++)
-						if (!sel || sel[i]) flag[i] = TRUE;
-				}
-			} else if (nrng == 1)
-			{
-				// only one range, optimized for this situation
-				const int st = rs[0], et = re[0];
-				for (C_Int32 i=start; i < ed; i++, p++)
-					if ((!sel || sel[i]) && (st <= *p) && (*p <= et))
-						flag[i] = TRUE;
-			} else {
-				for (C_Int32 i=start; i < ed; i++, p++)
-					if ((!sel || sel[i]) && rng.IsIncluded(*p))
-						flag[i] = TRUE;
-			}
+			RangePiece(Positions(start, ed), start, ed, mm, rs, re, k, rng, sel,
+				flag);
 		}
 		start = ed;
 	}
+}
+
+struct CPositionCache::TRangeParam
+{
+	vector<int> rs, re;     ///< the ranges
+	CRangeSet *rng;         ///< the ranges
+	const C_BOOL *sel;      ///< the selection of variants, or NULL
+	C_BOOL *flag;           ///< the output
+	int nthread;            ///< the number of threads
+	vector<TPiece> pieces;  ///< the pieces to be read
+};
+
+void CPositionCache::RangeThread(PdAbstractArray node, int i, void *param)
+{
+	TRangeParam &pm = *(TRangeParam*)param;
+	const C_Int64 n = pm.pieces.size();
+	vector<C_Int32> buf(POS_CACHE_SIZE);
+	for (C_Int64 j=n*i/pm.nthread, je=n*(i+1)/pm.nthread; j < je; j++)
+	{
+		TPiece &v = pm.pieces[j];
+		C_Int32 st = v.Start, len = v.End - v.Start;
+		GDS_Array_ReadData(node, &st, &len, &buf[0], svInt32);
+		if (v.MM.End != v.End)
+			GetMinMax(&buf[0], v.Start, v.End, v.MM);
+		size_t k;
+		if (RangeOverlap(pm.rs, pm.re, v.MM, k))
+		{
+			RangePiece(&buf[0], v.Start, v.End, v.MM, pm.rs, pm.re, k, *pm.rng,
+				pm.sel, pm.flag);
+		}
+	}
+}
+
+void CPositionCache::GetPieces(const CChromIndex::TRangeList &run,
+	const C_BOOL *sel, vector<TPiece> &pieces) const
+{
+	for (size_t i=0; i < run.size(); i++)
+	{
+		C_Int32 start = run[i].Start;
+		const C_Int32 end = start + run[i].Length;
+		while (start < end)
+		{
+			const C_Int32 cst = (start / POS_CACHE_SIZE) * POS_CACHE_SIZE;
+			TPiece v;
+			v.Start = start;
+			v.End = (end - cst > POS_CACHE_SIZE) ? (cst + POS_CACHE_SIZE) : end;
+			start = v.End;
+			if (sel && (VEC_BOOL_FIND_TRUE(sel + v.Start, sel + v.End) >=
+				sel + v.End)) continue;
+			v.MM.End = 0;  // unknown
+			map<C_Int32, TMinMax>::const_iterator it = _MinMax.find(v.Start);
+			if ((it != _MinMax.end()) && (it->second.End == v.End))
+				v.MM = it->second;
+			pieces.push_back(v);
+		}
+	}
+}
+
+void CPositionCache::SetMinMax(const vector<TPiece> &pieces)
+{
+	for (size_t i=0; i < pieces.size(); i++)
+		_MinMax[pieces[i].Start] = pieces[i].MM;
+}
+
+void CPositionCache::FindInRangeThread(const CChromIndex::TRangeList &run,
+	CRangeSet &rng, const C_BOOL *sel, C_BOOL *flag, int num_thread)
+{
+	const size_t nrng = rng.Size();
+	if (nrng <= 0) return;
+	TRangeParam pm;
+	pm.rs.resize(nrng); pm.re.resize(nrng);
+	rng.GetRanges(&pm.rs[0], &pm.re[0]);
+	pm.rng = &rng; pm.sel = sel; pm.flag = flag;
+	// the pieces which can not be skipped
+	vector<TPiece> lst;
+	GetPieces(run, sel, lst);
+	for (size_t i=0; i < lst.size(); i++)
+	{
+		size_t k;
+		if ((lst[i].MM.End == 0) || RangeOverlap(pm.rs, pm.re, lst[i].MM, k))
+			pm.pieces.push_back(lst[i]);
+	}
+	// at least one piece for each thread
+	const int n = pm.pieces.size();
+	if (n <= 0) return;
+	CThreadNodes nodes(_Node, (num_thread < n) ? num_thread : n);
+	pm.nthread = nodes.NumThread();
+	nodes.Run(RangeThread, &pm);
+	SetMinMax(pm.pieces);
 }
 
 void CPositionCache::FindMatch(C_Int32 start, C_Int32 end, const int q[],
@@ -1329,29 +1429,17 @@ void CPositionCache::FindMatchThread(const CChromIndex::TRangeList &rng,
 	pm.q = q; pm.qe = q + nq; pm.sel = sel;
 	pm.idx = &idx; pm.pos = &pos;
 	// the pieces which can not be skipped, in the same way as in FindMatch()
-	for (size_t i=0; i < rng.size(); i++)
+	vector<TPiece> lst;
+	GetPieces(rng, sel, lst);
+	for (size_t i=0; i < lst.size(); i++)
 	{
-		C_Int32 start = rng[i].Start;
-		const C_Int32 end = start + rng[i].Length;
-		while (start < end)
+		const TMinMax &mm = lst[i].MM;
+		if (mm.End != 0)
 		{
-			const C_Int32 cst = (start / POS_CACHE_SIZE) * POS_CACHE_SIZE;
-			TPiece v;
-			v.Start = start;
-			v.End = (end - cst > POS_CACHE_SIZE) ? (cst + POS_CACHE_SIZE) : end;
-			start = v.End;
-			if (sel && (VEC_BOOL_FIND_TRUE(sel + v.Start, sel + v.End) >=
-				sel + v.End)) continue;
-			v.MM.End = 0;  // unknown
-			map<C_Int32, TMinMax>::const_iterator it = _MinMax.find(v.Start);
-			if ((it != _MinMax.end()) && (it->second.End == v.End))
-			{
-				v.MM = it->second;
-				const int *k = std::lower_bound(pm.q, pm.qe, v.MM.Min);
-				if ((k >= pm.qe) || (*k > v.MM.Max)) continue;
-			}
-			pm.pieces.push_back(v);
+			const int *k = std::lower_bound(pm.q, pm.qe, mm.Min);
+			if ((k >= pm.qe) || (*k > mm.Max)) continue;
 		}
+		pm.pieces.push_back(lst[i]);
 	}
 	// at least one piece for each thread
 	const int n = pm.pieces.size();
@@ -1360,8 +1448,7 @@ void CPositionCache::FindMatchThread(const CChromIndex::TRangeList &rng,
 	idx.resize(pm.nthread); pos.resize(pm.nthread);
 	nodes.Run(MatchThread, &pm);
 	// keep the minimum and maximum positions
-	for (int i=0; i < n; i++)
-		_MinMax[pm.pieces[i].Start] = pm.pieces[i].MM;
+	SetMinMax(pm.pieces);
 }
 
 void CPositionCache::Load(C_Int32 st, C_Int32 ed)

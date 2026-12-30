@@ -11,6 +11,10 @@ NEW FEATURES
       alleles with multiple threads, each of which has its own handle of the
       GDS file; 1 by default (requires gdsfmt >= v1.50.4)
 
+    o new argument 'nthread' in `seqSetFilter()` (for 'variant.id' and
+      `GRanges`), `seqSetFilterChrom()` (for 'from.bp' and 'to.bp') and
+      `seqSetFilterAnnotID()` for multiple threads
+
     o new argument 'nthread' in `seqGetData()`: read positions, alleles,
       genotypes, dosages, phases, INFO and FORMAT variables with multiple
       threads; 1 by default (requires gdsfmt >= v1.50.4)
@@ -30,6 +34,10 @@ UTILITIES
 
     o `seqGetData()` with "$dosage_sp" or "$dosage_sp2" is faster and uses less
       memory
+
+    o `seqSetFilter(, variant.id=)` reads the variant IDs piece by piece instead
+      of loading all of them, so it uses less memory; it is also faster when
+      many IDs are specified
 
 BUG FIXES
 

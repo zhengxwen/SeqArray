@@ -518,6 +518,10 @@ public:
 	///     each range are found by binary search
 	void FindInRange(C_Int32 start, C_Int32 end, CRangeSet &rng,
 		const C_BOOL *sel, C_BOOL *flag);
+	/// the same as calling FindInRange() for each of the runs in 'run' with up
+	///     to 'num_thread' threads
+	void FindInRangeThread(const CChromIndex::TRangeList &run, CRangeSet &rng,
+		const C_BOOL *sel, C_BOOL *flag, int num_thread);
 	/// append the variants in [start, end) with a position in 'q' (nq positions
 	///     in ascending order, duplicates are allowed) to 'idx' (starting from
 	///     1) and 'pos', only if sel[i]=TRUE when 'sel' is not NULL; a piece of
@@ -541,6 +545,8 @@ private:
 	struct TPiece { C_Int32 Start, End; TMinMax MM; };
 	/// the parameters and output of the threads in FindMatchThread()
 	struct TMatchParam;
+	/// the parameters of the threads in FindInRangeThread()
+	struct TRangeParam;
 
 	PdAbstractArray _Node;    ///< the GDS node 'position'
 	C_Int32 _NumVariant;      ///< the total number of variants
@@ -562,6 +568,23 @@ private:
 		vector<int> &idx, vector<int> &pos);
 	/// the function called by each thread in FindMatchThread()
 	static void MatchThread(PdAbstractArray node, int i, void *param);
+	/// whether any range [rs[k], re[k]] overlaps [mm.Min, mm.Max], and set the
+	///     first one to 'k'
+	static bool RangeOverlap(const vector<int> &rs, const vector<int> &re,
+		const TMinMax &mm, size_t &k);
+	/// FindInRange() for the positions 'p' of the variants in [st, ed), and
+	///     'k' is the first range which could be used
+	static void RangePiece(const C_Int32 *p, C_Int32 st, C_Int32 ed,
+		const TMinMax &mm, const vector<int> &rs, const vector<int> &re,
+		size_t k, CRangeSet &rng, const C_BOOL *sel, C_BOOL *flag);
+	/// the function called by each thread in FindInRangeThread()
+	static void RangeThread(PdAbstractArray node, int i, void *param);
+	/// divide the runs into the pieces with any selected variant; MM.End=0 if
+	///     the minimum and maximum positions are unknown
+	void GetPieces(const CChromIndex::TRangeList &run, const C_BOOL *sel,
+		vector<TPiece> &pieces) const;
+	/// keep the minimum and maximum positions found by the threads
+	void SetMinMax(const vector<TPiece> &pieces);
 };
 
 

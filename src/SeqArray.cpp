@@ -380,11 +380,108 @@ COREARRAY_DLL_EXPORT SEXP SEQ_SetSpaceSample2(SEXP gdsfile, SEXP samp_sel,
 }
 
 
+} // extern "C"
+
+
+/// strict weak ordering of IDs
+static inline bool id_less(int a, int b) { return a < b; }
+static inline bool id_less(double a, double b) { return a < b; }
+static inline bool id_less(const char *a, const char *b)
+	{ return strcmp(a, b) < 0; }
+
+static inline int id_value(int v) { return v; }
+static inline double id_value(double v) { return v; }
+static inline const char *id_value(const string &v) { return v.c_str(); }
+
+/// Find the variants with the specified IDs using multiple threads; TID is the
+///     type of IDs, and TBUF is the type for reading the GDS node
+template<typename TID, typename TBUF> struct COREARRAY_DLL_LOCAL TFindVariantID
+{
+	typedef typename vector<TID>::const_iterator TIter;
+
+	vector<TID> ids;   ///< the specified IDs, sorted
+	C_BOOL *sel;       ///< the selection of variants
+	bool intersect;    ///< whether to only search in the selected variants
+	C_Int64 nVariant;  ///< the number of variants
+	C_Int64 nBlock;    ///< the number of blocks
+	int nthread;       ///< the number of threads
+
+	/// the number of variants read each time
+	static const C_Int64 SIZE = 16384;
+
+	static inline bool Less(const TID &a, const TID &b) { return id_less(a, b); }
+
+	/// return true if v is found, and q is the last position of the search,
+	///     since the IDs in the GDS file are usually in ascending order
+	inline bool Find(const TID &v, TIter &q) const
+	{
+		const TIter end = ids.end();
+		if ((q != end) && Less(*q, v))
+		{
+			// move forward
+			ptrdiff_t step = 1;
+			while ((end - q > step) && Less(q[step], v)) { q += step; step <<= 1; }
+			q = std::lower_bound(q + 1, (end - q > step) ? (q + step) : end, v,
+				Less);
+		} else if ((q != ids.begin()) && !Less(q[-1], v))
+		{
+			// move backward
+			q = std::lower_bound(ids.begin(), q, v, Less);
+		}
+		return (q != end) && !Less(v, *q);
+	}
+
+	/// called by each thread
+	static void ThreadProc(PdAbstractArray node, int i, void *param)
+	{
+		TFindVariantID &pm = *(TFindVariantID*)param;
+		vector<TBUF> buf(SIZE);
+		TIter q = pm.ids.begin();
+		for (C_Int64 k=pm.nBlock*i/pm.nthread, ke=pm.nBlock*(i+1)/pm.nthread;
+			k < ke; k++)
+		{
+			C_Int32 st = k*SIZE;
+			C_Int32 m = (pm.nVariant - st < SIZE) ? (pm.nVariant - st) : SIZE;
+			C_BOOL *s = pm.sel + st;
+			// skip if there is no selected variant
+			if (pm.intersect && (VEC_BOOL_FIND_TRUE(s, s + m) >= s + m)) continue;
+			GDS_Array_ReadData(node, &st, &m, &buf[0], TdTraits<TBUF>::SVType);
+			for (C_Int32 j=0; j < m; j++)
+			{
+				if (!pm.intersect || s[j])
+					s[j] = pm.Find(id_value(buf[j]), q);
+			}
+		}
+	}
+
+	/// set the selection
+	void Run(CFileInfo &File, PdAbstractArray node, bool _intersect,
+		int num_thread)
+	{
+		std::sort(ids.begin(), ids.end(), Less);
+		sel = File.Selection().pVariant();
+		intersect = _intersect;
+		nVariant = File.VariantNum();
+		nBlock = (nVariant + SIZE - 1) / SIZE;
+		if (num_thread > nBlock) num_thread = nBlock;
+		// no R function is called with 'nodes', since an R error does not close
+		//     the additional files
+		CThreadNodes nodes(node, num_thread);
+		nthread = nodes.NumThread();
+		nodes.Run(ThreadProc, this);
+	}
+};
+
+
+extern "C"
+{
+
 /// set a working space with selected variant id
 COREARRAY_DLL_EXPORT SEXP SEQ_SetSpaceVariant(SEXP gdsfile, SEXP var_id,
-	SEXP intersect, SEXP verbose)
+	SEXP intersect, SEXP verbose, SEXP num_thread)
 {
-	int intersect_flag = Rf_asLogical(intersect);
+	const bool is_intersect = Rf_asLogical(intersect) != FALSE;
+	const int nthread = Rf_asInteger(num_thread);
 
 	COREARRAY_TRY
 
@@ -393,9 +490,6 @@ COREARRAY_DLL_EXPORT SEXP SEQ_SetSpaceVariant(SEXP gdsfile, SEXP var_id,
 		TSelection &Sel = File.Selection();
 		Sel.ClearStructVariant();
 
-		// no need to allocate the selection when all variants are selected
-		C_BOOL *pArray = Rf_isNull(var_id) ? NULL : Sel.pVariant();
-		int Count = File.VariantNum();
 		PdAbstractArray varVariant = File.GetObj("variant.id", TRUE);
 		C_SVType sv = GDS_Array_GetSVType(varVariant);
 		if (COREARRAY_SV_STRING(sv) && !Rf_isNull(var_id) && !Rf_isString(var_id))
@@ -404,76 +498,31 @@ COREARRAY_DLL_EXPORT SEXP SEQ_SetSpaceVariant(SEXP gdsfile, SEXP var_id,
 			nProtected ++;
 		}
 
+		const R_xlen_t n = Rf_isNull(var_id) ? 0 : XLENGTH(var_id);
 		if (Rf_isInteger(var_id))
 		{
-			// initialize
-			set<int> set_id;
-			set_id.insert(INTEGER(var_id), INTEGER(var_id) + XLENGTH(var_id));
-			// sample id
-			vector<int> var_id(Count);
-			C_Int32 _st=0, _cnt=Count;
-			GDS_Array_ReadData(varVariant, &_st, &_cnt, &var_id[0], svInt32);
-
-			// set selection
-			if (!intersect_flag)
-			{
-				for (int i=0; i < Count; i++)
-					*pArray++ = (set_id.find(var_id[i]) != set_id.end());
-			} else {
-				for (int i=0; i < Count; i++, pArray++)
-				{
-					if (*pArray)
-						*pArray = (set_id.find(var_id[i]) != set_id.end());
-				}
-			}
+			TFindVariantID<int, int> pm;
+			pm.ids.assign(INTEGER(var_id), INTEGER(var_id) + n);
+			pm.Run(File, varVariant, is_intersect, nthread);
 		} else if (Rf_isReal(var_id))
 		{
-			// initialize
-			set<double> set_id;
-			insert_real_id(set_id, var_id);
-			// variant id
-			vector<double> var_id(Count);
-			C_Int32 _st=0, _cnt=Count;
-			GDS_Array_ReadData(varVariant, &_st, &_cnt, &var_id[0], svFloat64);
-
-			// set selection
-			if (!intersect_flag)
-			{
-				for (int i=0; i < Count; i++)
-					*pArray++ = (set_id.find(var_id[i]) != set_id.end());
-			} else {
-				for (int i=0; i < Count; i++, pArray++)
-				{
-					if (*pArray)
-						*pArray = (set_id.find(var_id[i]) != set_id.end());
-				}
-			}
+			TFindVariantID<double, double> pm;
+			pm.ids.reserve(n);
+			const double *p = REAL(var_id);
+			for (R_xlen_t i=0; i < n; i++)
+				if (!ISNAN(p[i])) pm.ids.push_back(p[i]);
+			pm.Run(File, varVariant, is_intersect, nthread);
 		} else if (Rf_isString(var_id))
 		{
-			// initialize
-			set<string> set_id;
-			R_xlen_t m = XLENGTH(var_id);
-			for (R_xlen_t i=0; i < m; i++)
-				set_id.insert(string(CHAR(STRING_ELT(var_id, i))));
-			// variant id
-			vector<string> var_id(Count);
-			C_Int32 _st=0, _cnt=Count;
-			GDS_Array_ReadData(varVariant, &_st, &_cnt, &var_id[0], svStrUTF8);
-
-			// set selection
-			if (!intersect_flag)
-			{
-				for (int i=0; i < Count; i++)
-					*pArray++ = (set_id.find(var_id[i]) != set_id.end());
-			} else {
-				for (int i=0; i < Count; i++, pArray++)
-				{
-					if (*pArray)
-						*pArray = (set_id.find(var_id[i]) != set_id.end());
-				}
-			}
+			// pointing to the strings in var_id without copying
+			TFindVariantID<const char*, string> pm;
+			pm.ids.reserve(n);
+			for (R_xlen_t i=0; i < n; i++)
+				pm.ids.push_back(CHAR(STRING_ELT(var_id, i)));
+			pm.Run(File, varVariant, is_intersect, nthread);
 		} else if (Rf_isNull(var_id))
 		{
+			// no need to allocate the selection when all variants are selected
 			Sel.SelectAllVariant();
 		} else
 			throw ErrSeqArray("Invalid type of 'variant.id'.");
@@ -719,8 +768,10 @@ static bool is_numeric(const string &txt)
 
 /// set a working space flag with selected chromosome(s)
 COREARRAY_DLL_EXPORT SEXP SEQ_SetSpaceChrom(SEXP gdsfile, SEXP include,
-	SEXP is_num, SEXP frombp, SEXP tobp, SEXP intersect, SEXP verbose)
+	SEXP is_num, SEXP frombp, SEXP tobp, SEXP intersect, SEXP verbose,
+	SEXP num_thread)
 {
+	const int nthread = Rf_asInteger(num_thread);
 	int nProtected = 0;
 	int *pFrom=NULL, *pTo=NULL;
 
@@ -842,11 +893,18 @@ COREARRAY_DLL_EXPORT SEXP SEQ_SetSpaceChrom(SEXP gdsfile, SEXP include,
 				for (it=RngSets.begin(); it != RngSets.end(); it++)
 				{
 					CChromIndex::TRangeList &rng = Chrom.Map[it->first];
-					vector<CChromIndex::TRange>::const_iterator p;
-					for (p=rng.begin(); p != rng.end(); p++)
+					const C_BOOL *sel = IsIntersect ? sel_array : NULL;
+					if (nthread > 1)
 					{
-						PosCache->FindInRange(p->Start, p->Start + p->Length,
-							it->second, IsIntersect ? sel_array : NULL, array);
+						PosCache->FindInRangeThread(rng, it->second, sel, array,
+							nthread);
+					} else {
+						vector<CChromIndex::TRange>::const_iterator p;
+						for (p=rng.begin(); p != rng.end(); p++)
+						{
+							PosCache->FindInRange(p->Start, p->Start + p->Length,
+								it->second, sel, array);
+						}
 					}
 				}
 			}
@@ -873,9 +931,69 @@ COREARRAY_DLL_EXPORT SEXP SEQ_SetSpaceChrom(SEXP gdsfile, SEXP include,
 inline static bool str_less(const char *a, const char *b)
 	{ return strcmp(a, b) < 0; }
 
+} // extern "C"
+
+
+/// Find the variants in annotation/id using multiple threads
+struct COREARRAY_DLL_LOCAL TFindAnnotID
+{
+	typedef vector<const char*>::const_iterator TIter;
+
+	vector<const char*> ids;  ///< the specified IDs, sorted
+	C_BOOL *sel;       ///< the output, the selection of variants
+	C_Int64 nVariant;  ///< the number of variants
+	C_Int64 nBlock;    ///< the number of blocks
+	int nthread;       ///< the number of threads
+	bool ret_idx;      ///< whether to get the index of the first match
+	/// the number of matched variants in each thread, if ret_idx
+	vector<C_Int64> num;
+	/// the index of the first match (starting from 1) among the matched variants
+	///     in the thread, for each of the sorted IDs (0 for no match)
+	vector< vector<C_Int32> > first;
+
+	/// the number of variants read each time
+	static const C_Int64 SIZE = 4096;
+
+	/// called by each thread
+	static void ThreadProc(PdAbstractArray node, int i, void *param)
+	{
+		TFindAnnotID &pm = *(TFindAnnotID*)param;
+		const TIter it_st = pm.ids.begin(), it_ed = pm.ids.end();
+		vector<string> buf(SIZE);
+		C_Int64 n = 0;
+		if (pm.ret_idx) pm.first[i].resize(pm.ids.size(), 0);
+		for (C_Int64 k=pm.nBlock*i/pm.nthread, ke=pm.nBlock*(i+1)/pm.nthread;
+			k < ke; k++)
+		{
+			C_Int32 st = k*SIZE;
+			C_Int32 m = (pm.nVariant - st < SIZE) ? (pm.nVariant - st) : SIZE;
+			C_BOOL *p = pm.sel + st;
+			GDS_Array_ReadData(node, &st, &m, &buf[0], svStrUTF8);
+			for (C_Int32 j=0; j < m; j++)
+			{
+				const char *s = buf[j].c_str();
+				TIter it = lower_bound(it_st, it_ed, s, str_less);
+				const bool found = (it != it_ed) && !str_less(s, *it);
+				p[j] = found;
+				if (found && pm.ret_idx)
+				{
+					n ++;
+					C_Int32 &v = pm.first[i][it - it_st];
+					if (v == 0) v = n;
+				}
+			}
+		}
+		pm.num[i] = n;
+	}
+};
+
+
+extern "C"
+{
+
 /// set a working space flag with selected annotation id
 COREARRAY_DLL_EXPORT SEXP SEQ_SetSpaceAnnotID(SEXP gdsfile, SEXP ID, SEXP RetIdx,
-	SEXP Verbose)
+	SEXP Verbose, SEXP num_thread)
 {
 	static const char *ERR_DIM = "Invalid dimension of '%s'.";
 	static const char *VarName = "annotation/id";
@@ -902,7 +1020,8 @@ COREARRAY_DLL_EXPORT SEXP SEQ_SetSpaceAnnotID(SEXP gdsfile, SEXP ID, SEXP RetIdx
 
 		TSelection &Sel = File.Selection();
 		// sorted IDs, pointing to the strings in ID without copying
-		vector<const char*> id_lst;
+		TFindAnnotID pm;
+		vector<const char*> &id_lst = pm.ids;
 		const size_t n = XLENGTH(ID);
 		id_lst.reserve(n);
 		for (size_t i=0; i < n; i++)
@@ -915,47 +1034,25 @@ COREARRAY_DLL_EXPORT SEXP SEQ_SetSpaceAnnotID(SEXP gdsfile, SEXP ID, SEXP RetIdx
 				id_lst.push_back(p);
 		}
 		sort(id_lst.begin(), id_lst.end(), str_less);
-		typedef vector<const char*>::iterator TIter;
-		const TIter it_st = id_lst.begin(), it_ed = id_lst.end();
 
-		// if ret.idx, the first matching index among the selected variants
-		//   for each sorted ID (0 for no match)
-		vector<C_Int32> first_idx(ret_idx ? id_lst.size() : 0, 0);
-		C_Int32 num_sel = 0;
-
-		const int SIZE = 4096;
-		C_BOOL *p = Sel.pVariant();
-		vector<string> buffer(SIZE);
-		for (C_Int32 st=0; len > 0; )
+		// find the IDs
+		pm.sel = Sel.pVariant();
+		pm.nVariant = len;
+		pm.nBlock = (pm.nVariant + pm.SIZE - 1) / pm.SIZE;
+		pm.ret_idx = ret_idx;
+		Sel.varTrueNum = -1;
 		{
-			C_Int32 m = (len <= SIZE) ? len : SIZE;
-			GDS_Array_ReadData(N, &st, &m, &buffer[0], svStrUTF8);
-			if (ret_idx)
-			{
-				for (C_Int32 i=0; i < m; i++)
-				{
-					const char *s = buffer[i].c_str();
-					TIter it = lower_bound(it_st, it_ed, s, str_less);
-					const bool found = (it != it_ed) && !str_less(s, *it);
-					*p++ = found;
-					if (found)
-					{
-						num_sel ++;
-						C_Int32 &v = first_idx[it - it_st];
-						if (v == 0) v = num_sel;
-					}
-				}
-			} else {
-				for (C_Int32 i=0; i < m; i++)
-				{
-					*p++ = binary_search(it_st, it_ed, buffer[i].c_str(),
-						str_less);
-				}
-			}
-			st += m; len -= m;
+			// no R function is called with 'nodes', since an R error does not
+			//     close the additional files
+			int nthread = Rf_asInteger(num_thread);
+			if (nthread > pm.nBlock) nthread = pm.nBlock;
+			CThreadNodes nodes(N, nthread);
+			pm.nthread = nodes.NumThread();
+			pm.num.resize(pm.nthread);
+			pm.first.resize(pm.nthread);
+			nodes.Run(TFindAnnotID::ThreadProc, &pm);
 		}
 
-		Sel.varTrueNum = -1;
 		if (verbose)
 			Rprintf(INFO_SEL_NUM_VARIANT, PrettyInt(File.VariantSelNum()));
 
@@ -964,17 +1061,24 @@ COREARRAY_DLL_EXPORT SEXP SEQ_SetSpaceAnnotID(SEXP gdsfile, SEXP ID, SEXP RetIdx
 		{
 			PROTECT(rv_ans = NEW_INTEGER(n));
 			int *pv = INTEGER(rv_ans);
+			const TFindAnnotID::TIter it_st = id_lst.begin(), it_ed = id_lst.end();
 			for (size_t i=0; i < n; i++)
 			{
 				SEXP s = STRING_ELT(ID, i);
 				pv[i] = NA_INTEGER;
 				if (s == NA_STRING) continue;
 				const char *ss = CHAR(s);
-				TIter it = lower_bound(it_st, it_ed, ss, str_less);
+				TFindAnnotID::TIter it = lower_bound(it_st, it_ed, ss, str_less);
 				if ((it != it_ed) && !str_less(ss, *it))
 				{
-					C_Int32 v = first_idx[it - it_st];
-					if (v > 0) pv[i] = v;
+					// the first thread with a match
+					C_Int64 start = 0;
+					for (int j=0; j < pm.nthread; j++)
+					{
+						const C_Int32 v = pm.first[j][it - it_st];
+						if (v > 0) { pv[i] = start + v; break; }
+						start += pm.num[j];
+					}
 				}
 			}
 			UNPROTECT(1);
@@ -1973,9 +2077,9 @@ COREARRAY_DLL_EXPORT void R_init_SeqArray(DllInfo *info)
 		CALL(SEQ_MergeFormat, 6),
 
 		CALL(SEQ_SetSpaceSample, 4),        CALL(SEQ_SetSpaceSample2, 5),
-		CALL(SEQ_SetSpaceVariant, 4),       CALL(SEQ_SetSpaceVariant2, 5),
+		CALL(SEQ_SetSpaceVariant, 5),       CALL(SEQ_SetSpaceVariant2, 5),
 		CALL(SEQ_GetSortedIndex, 2),
-		CALL(SEQ_SetSpaceChrom, 7),         CALL(SEQ_SetSpaceAnnotID, 4),
+		CALL(SEQ_SetSpaceChrom, 8),         CALL(SEQ_SetSpaceAnnotID, 5),
 
 		CALL(SEQ_SplitSelection, 5),        CALL(SEQ_SplitSelectionX, 9),
 		CALL(SEQ_GetSpace, 2),
