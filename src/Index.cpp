@@ -2147,25 +2147,10 @@ COREARRAY_DLL_LOCAL int MatchText(const char *txt, const char *list[])
 /// Get the number of alleles
 COREARRAY_DLL_LOCAL int GetNumOfAllele(const char *allele_list)
 {
-	int n = 0;
-	while (*allele_list)
-	{
-		if (*allele_list != ',')
-		{
-			n ++;
-			while ((*allele_list != ',') && (*allele_list != 0))
-				allele_list ++;
-			if (*allele_list == ',')
-			{
-				allele_list ++;
-				if (*allele_list == 0)
-				{
-					n ++;
-					break;
-				}
-			}
-		}
-	}
+	if (*allele_list == 0) return 0;
+	int n = 1;
+	for (; *allele_list; allele_list++)
+		if (*allele_list == ',') n++;
 	return n;
 }
 

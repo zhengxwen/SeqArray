@@ -75,6 +75,9 @@ BUG FIXES
       FILTER ID (e.g., an empty one in one file); the first description not
       empty is used now, with a warning if they are different (#68)
 
+    o `seqGetData()` and `seqApply()` with "$num_allele" never finished if there
+      is an empty allele before a comma in "allele", e.g., ",C" or "A,,C"
+
 
 CHANGES IN VERSION 1.55.1
 -------------------------
