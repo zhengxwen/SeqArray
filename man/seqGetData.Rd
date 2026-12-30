@@ -80,26 +80,23 @@ starting from 1.
 \code{"$:VAR"} return the variable "VAR" from \code{.envir} according to the
 selected variants.
 
-    With \code{nthread > 1}, multiple threads are used for
-\code{"variant.id"}, \code{"allele"}, \code{"annotation/id"},
-\code{"annotation/qual"}, \code{"annotation/filter"},
-\code{"annotation/info/VARIABLE_NAME"}, the indices of the variables (e.g.,
-\code{"annotation/info/@VARIABLE_NAME"}), \code{"genotype"},
-\code{"$dosage"}, \code{"$dosage_alt"} and \code{"$dosage_alt2"}. The result
-does not depend on the number of threads. Each additional thread opens the same
-GDS file again and needs additional memory (e.g., about 8MB for LZMA
-compression); the file is closed when the reading is finished. The threads read
-different compressed blocks, so more threads are not faster if the selected
-variants are in a few blocks.
+    With \code{nthread > 1}, multiple threads are used for the variables which
+are stored for each variant, including the genotypes, dosages, phases,
+\code{"annotation/info/VARIABLE_NAME"} and
+\code{"annotation/format/VARIABLE_NAME"}. The result does not depend on the
+number of threads. Each additional thread opens the same GDS file again and
+needs additional memory (e.g., about 8MB for LZMA compression); the file is
+closed when the reading is finished. The threads read different compressed
+blocks, so more threads are not faster if the selected variants are in a few
+blocks.
 
     One thread is used without a warning, if (1) the GDS file is not opened
 read-only, or is not a local file; (2) the compression method does not support
 random access (i.e., its name does not end with "_RA"), or there is only one
-compressed block; (3) an annotation variable is a matrix or stored as logical,
-or it is an integer variable with \code{.useraw=TRUE} or \code{NA}; (4) it is
-any other variable, e.g., \code{"phase"}, \code{"$dosage_sp"},
-\code{"annotation/format/VARIABLE_NAME"}, \code{"position"},
-\code{"chromosome"}, \code{"$ref"} and \code{"$alt"}.
+compressed block; (3) a FORMAT variable is stored in a sparse array (e.g.,
+\code{"sp.real32"}); (4) it is \code{"position"}, \code{"chromosome"},
+\code{"$ref"}, \code{"$alt"}, \code{"$num_allele"}, \code{"$chrom_pos"} or
+similar, or a variable of samples.
 }
 
 \author{Xiuwen Zheng}

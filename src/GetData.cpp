@@ -22,6 +22,7 @@
 #include "Index.h"
 #include "ReadByVariant.h"
 #include "ReadBySample.h"
+#include <deque>
 
 
 namespace SeqArray
@@ -98,76 +99,114 @@ struct COREARRAY_DLL_LOCAL TParam
 // Get data from a working space
 // ===========================================================
 
-/// the same as GDS_R_Array_Read(), but read a one-dimensional node with up to
-///     'nthread' threads; one thread is used for logical and RAW values
+/// the same as GDS_R_Array_Read(), but read the node with up to 'nthread'
+///     threads; one thread is used if a sparse matrix is returned
 ///     (return an unprotected R object)
 static SEXP array_read(PdAbstractArray Obj, const C_Int32 *Start,
 	const C_Int32 *Length, const C_BOOL *const Sel[], C_UInt32 UseMode,
 	int nthread)
 {
-	if ((nthread > 1) && (GDS_Array_DimCnt(Obj) == 1))
+	const int MAX_NDIM = 4;  // see TVarMap
+	const int ndim = GDS_Array_DimCnt(Obj);
+	if (ndim > MAX_NDIM) nthread = 1;
+	if ((nthread > 1) && (UseMode & GDS_R_READ_ALLOW_SP_MATRIX) && (ndim <= 2))
 	{
-		const enum C_SVType sv = GDS_Array_GetSVType(Obj);
-		// the number of selected values, at least one for each thread
-		const size_t n = vec_i8_cnt_nonzero((const int8_t*)Sel[0], Length[0]);
-		if ((size_t)nthread > n) nthread = n;
+		char classname[32] = { 0 };
+		GDS_Node_GetClassName(Obj, classname, sizeof(classname));
+		if (strncmp(classname, "dSparse", 7) == 0) nthread = 1;
+	}
 
-		// An R error does not call the destructor of CThreadNodes, which closes
-		//     the additional files, so no R function is called with 'nodes'
-		if (nthread <= 1)
+	// the number of selected values
+	C_Int32 St[MAX_NDIM] = { 0 }, Len[MAX_NDIM], Cnt[MAX_NDIM];
+	R_xlen_t n = 1;
+	if (nthread > 1)
+	{
+		if (Start) memcpy(St, Start, sizeof(C_Int32)*ndim);
+		if (Length)
+			memcpy(Len, Length, sizeof(C_Int32)*ndim);
+		else
+			GDS_Array_GetDim(Obj, Len, MAX_NDIM);
+		for (int i=0; i < ndim; i++)
 		{
-			// use GDS_R_Array_Read()
-		} else if (COREARRAY_SV_INTEGER(sv))
+			Cnt[i] = vec_i8_cnt_nonzero((const int8_t*)Sel[i], Len[i]);
+			n *= Cnt[i];
+		}
+		// at least one for each thread
+		if (nthread > Cnt[0]) nthread = Cnt[0];
+	}
+	if ((nthread <= 1) || (n <= 0))
+		return GDS_R_Array_Read(Obj, Start, Length, Sel, UseMode);
+
+	// An R error does not call the destructor of CThreadNodes, which closes
+	//     the additional files, so no R function is called with 'nodes'
+	SEXP rv_ans;
+	const enum C_SVType sv = GDS_Array_GetSVType(Obj);
+	if (COREARRAY_SV_STRING(sv))
+	{
+		vector<string> buf;
 		{
-			if (!(UseMode & GDS_R_READ_ALLOW_RAW_TYPE) && !GDS_R_Is_Logical(Obj))
+			CThreadNodes nodes(Obj, nthread);
+			if (nodes.NumThread() > 1)
 			{
-				SEXP rv_ans = PROTECT(NEW_INTEGER(n));
-				int *p = INTEGER(rv_ans);
-				{
-					CThreadNodes nodes(Obj, nthread);
-					nodes.Read(Start, Length, Sel, p, svInt32);
-				}
-				UNPROTECT(1 + GDS_R_Set_IfFactor(Obj, rv_ans));
-				return rv_ans;
+				buf.resize(n);
+				nodes.Read(St, Len, Sel, &buf[0], svStrUTF8);
+			}
+		}
+		if (buf.empty())  // only one thread
+			return GDS_R_Array_Read(Obj, Start, Length, Sel, UseMode);
+		rv_ans = PROTECT(NEW_CHARACTER(n));
+		for (R_xlen_t i=0; i < n; i++)
+		{
+			string &s = buf[i];
+			SET_STRING_ELT(rv_ans, i,
+				Rf_mkCharLenCE(s.c_str(), s.size(), CE_UTF8));
+			string().swap(s);  // release the memory
+		}
+	} else {
+		void *p;
+		enum C_SVType out_sv = svInt32;
+		bool is_factor = false;
+		if (COREARRAY_SV_INTEGER(sv))
+		{
+			const int ext = GDS_R_Is_ExtType(Obj);  // 1: logical, 2: factor
+			if (ext == 1)
+			{
+				rv_ans = PROTECT(NEW_LOGICAL(n));
+				p = LOGICAL(rv_ans);
+			} else if ((UseMode & GDS_R_READ_ALLOW_RAW_TYPE) && (ext == 0) &&
+				(GDS_Array_GetBitOf(Obj) <= 8))
+			{
+				rv_ans = PROTECT(NEW_RAW(n));
+				p = RAW(rv_ans); out_sv = svUInt8;
+			} else {
+				rv_ans = PROTECT(NEW_INTEGER(n));
+				p = INTEGER(rv_ans);
+				is_factor = (ext == 2);
 			}
 		} else if (COREARRAY_SV_FLOAT(sv))
 		{
-			SEXP rv_ans = PROTECT(NEW_NUMERIC(n));
-			double *p = REAL(rv_ans);
-			{
-				CThreadNodes nodes(Obj, nthread);
-				nodes.Read(Start, Length, Sel, p, svFloat64);
-			}
-			UNPROTECT(1);
-			return rv_ans;
-		} else if (COREARRAY_SV_STRING(sv))
-		{
-			vector<string> buf;
-			{
-				CThreadNodes nodes(Obj, nthread);
-				if (nodes.NumThread() > 1)
-				{
-					buf.resize(n);
-					nodes.Read(Start, Length, Sel, &buf[0], svStrUTF8);
-				}
-			}
-			if (!buf.empty())
-			{
-				SEXP rv_ans = PROTECT(NEW_CHARACTER(n));
-				for (size_t i=0; i < n; i++)
-				{
-					string &s = buf[i];
-					SET_STRING_ELT(rv_ans, i,
-						Rf_mkCharLenCE(s.c_str(), s.size(), CE_UTF8));
-					string().swap(s);  // release the memory
-				}
-				UNPROTECT(1);
-				return rv_ans;
-			}
+			rv_ans = PROTECT(NEW_NUMERIC(n));
+			p = REAL(rv_ans); out_sv = svFloat64;
+		} else {
+			return GDS_R_Array_Read(Obj, Start, Length, Sel, UseMode);
 		}
+		{
+			CThreadNodes nodes(Obj, nthread);
+			nodes.Read(St, Len, Sel, p, out_sv);
+		}
+		if (is_factor) UNPROTECT(GDS_R_Set_IfFactor(Obj, rv_ans));
 	}
 
-	return GDS_R_Array_Read(Obj, Start, Length, Sel, UseMode);
+	// dimension
+	if (ndim > 1)
+	{
+		SEXP dim = PROTECT(NEW_INTEGER(ndim));
+		for (int i=0; i < ndim; i++) INTEGER(dim)[i] = Cnt[ndim-1-i];
+		SET_DIM(rv_ans, dim);
+		UNPROTECT(1);
+	}
+	UNPROTECT(1);
+	return rv_ans;
 }
 
 /// get sample id from 'sample.id'
@@ -419,9 +458,9 @@ static SEXP get_phase(CFileInfo &File, TVarMap &Var, void *param)
 	C_BOOL *ss[3] = { Sel.pVariant(), Sel.pSample(), NULL };
 	if (Var.NDim == 3)
 		ss[2] = NeedArrayTRUEs(Var.Dim[2]);
-	return GDS_R_Array_Read(Var.Obj, NULL, NULL, ss,
+	return array_read(Var.Obj, NULL, NULL, ss,
 		GDS_R_READ_DEFAULT_MODE | GDS_R_READ_ALLOW_SP_MATRIX |
-		(P->use_raw ? GDS_R_READ_ALLOW_RAW_TYPE : 0));
+		(P->use_raw ? GDS_R_READ_ALLOW_RAW_TYPE : 0), P->nthread);
 }
 
 /// get a matrix of dosages from 'genotype/data'
@@ -476,210 +515,139 @@ static SEXP get_dosage_alt2(CFileInfo &File, TVarMap &Var, void *param)
 		&CApply_Variant_Dosage::ReadDosageAlt_p);
 }
 
-inline static void check_vector_size(size_t n)
+/// the parameters of the threads reading the non-zero dosages; TYPE is the type
+///     of dosages, and TPACK is the type of (sample index << SHIFT | dosage)
+template<typename TYPE, typename TPACK, int SHIFT>
+	struct COREARRAY_DLL_LOCAL TReadGenoSp
 {
-#ifdef COREARRAY_REGISTER_BIT64
-	if (n > 2147483647)
-		throw ErrSeqArray("There are too many non-zeros in a sparse matrix.");
-#endif
+	typename TReadGeno<TYPE>::TFunc Func;  ///< read the dosages of a variant
+	ssize_t nSample;  ///< the number of selected samples
+	TYPE NA;          ///< the missing value
+	int *Num;         ///< the number of non-zeros for each variant
+	vector< vector<TYPE> > Buf;   ///< the dosages of a variant for each thread
+	vector< deque<TPACK> > Out;   ///< the non-zeros for each thread
+	vector<size_t> Start;  ///< the index of the first non-zero of each thread
+	double *x;        ///< dgCMatrix@x
+	int *i;           ///< dgCMatrix@i
+
+	/// called by a thread for the idx-th selected variant
+	static void Proc(CApply_Variant_Dosage &Var, C_Int64 idx, int ith,
+		void *param)
+	{
+		TReadGenoSp &pm = *(TReadGenoSp*)param;
+		const TYPE *const g = &pm.Buf[ith][0];
+		deque<TPACK> &out = pm.Out[ith];
+		const size_t last = out.size();
+		(Var.*pm.Func)(&pm.Buf[ith][0]);
+		for (ssize_t j=0; j < pm.nSample; j++)
+		{
+			if (g[j] != 0)
+			{
+				out.push_back((TPACK(j) << SHIFT) |
+					(TPACK(g[j]) & ((TPACK(1) << SHIFT) - 1)));
+			}
+		}
+		pm.Num[idx] = out.size() - last;
+	}
+
+	/// called by a thread to fill dgCMatrix@x and dgCMatrix@i
+	static void Fill(PdThread, int ith, void *param)
+	{
+		TReadGenoSp &pm = *(TReadGenoSp*)param;
+		double *px = pm.x + pm.Start[ith];
+		int *pi = pm.i + pm.Start[ith];
+		deque<TPACK> &out = pm.Out[ith];
+		for (typename deque<TPACK>::const_iterator p=out.begin(); p != out.end(); p++)
+		{
+			const TYPE g = TYPE(*p);
+			*px++ = (g != pm.NA) ? g : NA_REAL;
+			*pi++ = int(*p >> SHIFT);
+		}
+		deque<TPACK>().swap(out);  // release the memory
+	}
+
+	/// return a dgCMatrix object
+	static SEXP Read(CFileInfo &File, typename TReadGeno<TYPE>::TFunc func,
+		TYPE na, int nthread)
+	{
+		const ssize_t nVariant = File.VariantSelNum();
+		TReadGenoSp pm;
+		pm.Func = func; pm.NA = na;
+		pm.nSample = File.SampleSelNum();
+		// dgCMatrix@p
+		SEXP p_r = PROTECT(NEW_INTEGER(nVariant+1));
+		int *p = INTEGER(p_r);
+		p[0] = 0; pm.Num = p + 1;
+		{
+			// an R error does not close the additional files, so no R function
+			//     is called when 'threads' exists
+			CGenoThreads threads(File, FALSE, nthread);
+			nthread = threads.NumThread();
+			pm.Buf.resize(nthread, vector<TYPE>(pm.nSample));
+			pm.Out.resize(nthread);
+			threads.Run(Proc, &pm);
+		}
+		vector< vector<TYPE> >().swap(pm.Buf);
+		// the threads are in the order of variants
+		size_t n = 0;
+		for (int i=0; i < nthread; i++)
+		{
+			pm.Start.push_back(n);
+			n += pm.Out[i].size();
+		}
+		if (n > 2147483647)
+			throw ErrSeqArray("There are too many non-zeros in a sparse matrix.");
+		for (ssize_t i=0; i < nVariant; i++) p[i+1] += p[i];
+		// dgCMatrix@x & @i
+		SEXP x_r = PROTECT(NEW_NUMERIC(n));
+		SEXP i_r = PROTECT(NEW_INTEGER(n));
+		pm.x = REAL(x_r); pm.i = INTEGER(i_r);
+		if (nthread > 1)
+			GDS_Parallel_RunThreads(Fill, &pm, nthread);
+		else
+			Fill(NULL, 0, &pm);
+		// new dgCMatrix
+		SEXP rv_ans = GDS_New_SpCMatrix2(x_r, i_r, p_r, pm.nSample, nVariant);
+		UNPROTECT(3);
+		return rv_ans;
+	}
+};
+
+/// get a sparse matrix of dosages from 'genotype/data'
+static SEXP get_dosage_sp_mat(CFileInfo &File, const TParam *P,
+	TReadGeno<C_UInt8>::TFunc FuncRaw, TReadGeno<int>::TFunc FuncInt)
+{
+	const ssize_t nSample = File.SampleSelNum();
+	if ((nSample <= 0) || (File.VariantSelNum() <= 0)) return R_NilValue;
+	bool is_int;
+	{
+		CApply_Variant_Geno NodeVar(File, FALSE);
+		is_int = NodeVar.NeedIntType();
+	}
+	if (!is_int && nSample<16777216)  // 2^24
+	{
+		return TReadGenoSp<C_UInt8, C_UInt32, 8>::Read(File, FuncRaw, NA_RAW,
+			P->nthread);
+	} else {
+		return TReadGenoSp<int, C_UInt64, 32>::Read(File, FuncInt, NA_INTEGER,
+			P->nthread);
+	}
 }
 
 /// get sparse form of dosage of alternative allele(s) from 'genotype/data'
 static SEXP get_dosage_sp(CFileInfo &File, TVarMap &Var, void *param)
 {
-	SEXP rv_ans = R_NilValue;
-	const ssize_t nSample  = File.SampleSelNum();
-	const ssize_t nVariant = File.VariantSelNum();
-	if ((nSample > 0) && (nVariant > 0))
-	{
-		// initialize GDS genotype Node
-		CApply_Variant_Dosage NodeVar(File, false, true, false);
-		const bool isI32 = NodeVar.NeedIntType();
-		// dgCMatrix@x, @i, @p
-		SEXP x_r, i_r;
-		SEXP p_r = PROTECT(NEW_INTEGER(nVariant+1));
-		int *p = INTEGER(p_r), i_col;
-		p[0] = i_col = 0;
-		// use RAW or integer
-		if (!isI32 && nSample<16777216)  // 2^24
-		{
-			SEXP buffer = PROTECT(NEW_RAW(nSample));
-			C_UInt8 *g_buf = (C_UInt8*)RAW(buffer);
-			// dgCMatrix@i & @x (i << 8 | x)
-			vector<C_UInt32> i_x;
-			i_x.reserve(nSample);
-			do {
-				NodeVar.ReadDosageAlt(g_buf);
-				// get # of nonzero
-				size_t nnzero = vec_i8_count((char *)g_buf, nSample, 0);
-				i_x.reserve(i_x.size() + nnzero);
-				// fill i & x
-				for (ssize_t j=0; j < nSample; j++)
-				{
-					C_UInt8 g = g_buf[j];
-					if (g != 0)
-						i_x.push_back((C_UInt32(j) << 8) | g);
-				}
-				// update p
-				p[++i_col] = i_x.size();
-			} while (NodeVar.Next());
-			UNPROTECT(1);  // free buffer
-			const size_t n = i_x.size();
-			check_vector_size(n);
-			// dgCMatrix@x & @i
-			x_r = PROTECT(NEW_NUMERIC(n));
-			i_r = PROTECT(NEW_INTEGER(n));
-			double *x_r_p = REAL(x_r);
-			int *i_r_p = INTEGER(i_r);
-			for (size_t i=0; i < n; i++)
-			{
-				C_UInt32 v = i_x[i];
-				C_UInt8 g = v;
-				x_r_p[i] = (g != NA_RAW) ? g : NA_REAL;
-				i_r_p[i] = v >> 8;
-			}
-		} else {
-			SEXP buffer = PROTECT(NEW_INTEGER(nSample));
-			int *g_buf = INTEGER(buffer);
-			// dgCMatrix@i & @x (i << 32 | x)
-			vector<C_UInt64> i_x;
-			i_x.reserve(nSample);
-			do {
-				NodeVar.ReadDosageAlt(g_buf);
-				// get # of nonzero
-				size_t nnzero = vec_i32_count(g_buf, nSample, 0);
-				i_x.reserve(i_x.size() + nnzero);
-				// fill i & x
-				for (ssize_t j=0; j < nSample; j++)
-				{
-					int g = g_buf[j];
-					if (g != 0)
-						i_x.push_back((C_UInt64(j) << 32) | C_UInt32(g));
-				}
-				// update p
-				p[++i_col] = i_x.size();
-			} while (NodeVar.Next());
-			UNPROTECT(1);  // free buffer
-			const size_t n = i_x.size();
-			check_vector_size(n);
-			// dgCMatrix@x & @i
-			x_r = PROTECT(NEW_NUMERIC(n));
-			i_r = PROTECT(NEW_INTEGER(n));
-			double *x_r_p = REAL(x_r);
-			int *i_r_p = INTEGER(i_r);
-			for (size_t i=0; i < n; i++)
-			{
-				C_UInt64 v = i_x[i];
-				int g = v;
-				x_r_p[i] = (g != NA_INTEGER) ? g : NA_REAL;
-				i_r_p[i] = v >> 32;
-			}
-		}
-		// new dgCMatrix
-		rv_ans = GDS_New_SpCMatrix2(x_r, i_r, p_r, nSample, nVariant);
-		UNPROTECT(3);
-	}
-	// output
-	return rv_ans;
+	return get_dosage_sp_mat(File, (const TParam*)param,
+		&CApply_Variant_Dosage::ReadDosageAlt,
+		&CApply_Variant_Dosage::ReadDosageAlt);
 }
 
 /// get sparse form of dosage of alternative allele(s), allow partial missing
 static SEXP get_dosage_sp2(CFileInfo &File, TVarMap &Var, void *param)
 {
-	SEXP rv_ans = R_NilValue;
-	const ssize_t nSample  = File.SampleSelNum();
-	const ssize_t nVariant = File.VariantSelNum();
-	if ((nSample > 0) && (nVariant > 0))
-	{
-		// initialize GDS genotype Node
-		CApply_Variant_Dosage NodeVar(File, false, true, true);
-		const bool isI32 = NodeVar.NeedIntType();
-		// dgCMatrix@x, @i, @p
-		SEXP x_r, i_r;
-		SEXP p_r = PROTECT(NEW_INTEGER(nVariant+1));
-		int *p = INTEGER(p_r), i_col;
-		p[0] = i_col = 0;
-		// use RAW or integer
-		if (!isI32 && nSample<16777216)  // 2^24
-		{
-			SEXP buffer = PROTECT(NEW_RAW(nSample));
-			C_UInt8 *g_buf = (C_UInt8*)RAW(buffer);
-			// dgCMatrix@i & @x (i << 8 | x)
-			vector<C_UInt32> i_x;
-			i_x.reserve(nSample);
-			do {
-				NodeVar.ReadDosageAlt_p(g_buf);
-				// get # of nonzero
-				size_t nnzero = vec_i8_count((char *)g_buf, nSample, 0);
-				i_x.reserve(i_x.size() + nnzero);
-				// fill i & x
-				for (ssize_t j=0; j < nSample; j++)
-				{
-					C_UInt8 g = g_buf[j];
-					if (g != 0)
-						i_x.push_back((C_UInt32(j) << 8) | g);
-				}
-				// update p
-				p[++i_col] = i_x.size();
-			} while (NodeVar.Next());
-			UNPROTECT(1);  // free buffer
-			const size_t n = i_x.size();
-			check_vector_size(n);
-			// dgCMatrix@x & @i
-			x_r = PROTECT(NEW_NUMERIC(n));
-			i_r = PROTECT(NEW_INTEGER(n));
-			double *x_r_p = REAL(x_r);
-			int *i_r_p = INTEGER(i_r);
-			for (size_t i=0; i < n; i++)
-			{
-				C_UInt32 v = i_x[i];
-				C_UInt8 g = v;
-				x_r_p[i] = (g != NA_RAW) ? g : NA_REAL;
-				i_r_p[i] = v >> 8;
-			}
-		} else {
-			SEXP buffer = PROTECT(NEW_INTEGER(nSample));
-			int *g_buf = INTEGER(buffer);
-			// dgCMatrix@i & @x (i << 32 | x)
-			vector<C_UInt64> i_x;
-			i_x.reserve(nSample);
-			do {
-				NodeVar.ReadDosageAlt_p(g_buf);
-				// get # of nonzero
-				size_t nnzero = vec_i32_count(g_buf, nSample, 0);
-				i_x.reserve(i_x.size() + nnzero);
-				// fill i & x
-				for (ssize_t j=0; j < nSample; j++)
-				{
-					int g = g_buf[j];
-					if (g != 0)
-						i_x.push_back((C_UInt64(j) << 32) | C_UInt32(g));
-				}
-				// update p
-				p[++i_col] = i_x.size();
-			} while (NodeVar.Next());
-			UNPROTECT(1);  // free buffer
-			const size_t n = i_x.size();
-			check_vector_size(n);
-			// dgCMatrix@x & @i
-			x_r = PROTECT(NEW_NUMERIC(n));
-			i_r = PROTECT(NEW_INTEGER(n));
-			double *x_r_p = REAL(x_r);
-			int *i_r_p = INTEGER(i_r);
-			for (size_t i=0; i < n; i++)
-			{
-				C_UInt64 v = i_x[i];
-				int g = v;
-				x_r_p[i] = (g != NA_INTEGER) ? g : NA_REAL;
-				i_r_p[i] = v >> 32;
-			}
-		}
-		// new dgCMatrix
-		rv_ans = GDS_New_SpCMatrix2(x_r, i_r, p_r, nSample, nVariant);
-		UNPROTECT(3);
-	}
-	// output
-	return rv_ans;
+	return get_dosage_sp_mat(File, (const TParam*)param,
+		&CApply_Variant_Dosage::ReadDosageAlt_p,
+		&CApply_Variant_Dosage::ReadDosageAlt_p);
 }
 
 /// get the number of alleles for each variant
@@ -1169,7 +1137,7 @@ static SEXP get_format(CFileInfo &File, TVarMap &Var, void *param)
 		C_BOOL *ss[2] = { Sel.pVariant()+Sel.varStart, Sel.pSample() };
 		C_Int32 dimst[2]  = { C_Int32(Sel.varStart), 0 };
 		C_Int32 dimcnt[2] = { C_Int32(Sel.varEnd-Sel.varStart), Var.Dim[1] };
-		rv_ans = GDS_R_Array_Read(Var.Obj, dimst, dimcnt, ss, UseMode);
+		rv_ans = array_read(Var.Obj, dimst, dimcnt, ss, UseMode, P->nthread);
 		set_dimnames(rv_ans, R_Data_Dim2_Name);
 
 	} else {
@@ -1188,15 +1156,16 @@ static SEXP get_format(CFileInfo &File, TVarMap &Var, void *param)
 		{
 			PROTECT(rv_ans = NEW_LIST(2));
 				SET_ELEMENT(rv_ans, 0, I32);
-				SEXP DAT = GDS_R_Array_Read(Var.Obj, dimst, dimcnt, ss, UseMode);
+				SEXP DAT = array_read(Var.Obj, dimst, dimcnt, ss, UseMode,
+					P->nthread);
 				SET_ELEMENT(rv_ans, 1, DAT);
 				SET_NAMES(rv_ans, R_Data_Name);
 				set_dimnames(DAT, R_Data_Dim2_Name);
 				SET_CLASS(rv_ans, R_Data_ListClass);
 			UNPROTECT(2);
 		} else {
-			SEXP val = PROTECT(GDS_R_Array_Read(Var.Obj, dimst, dimcnt, ss,
-				UseMode));
+			SEXP val = PROTECT(array_read(Var.Obj, dimst, dimcnt, ss, UseMode,
+				P->nthread));
 			const int n = Rf_length(I32);
 			int *psel = INTEGER(I32);
 			if (Rf_isS4(val))
@@ -1358,8 +1327,8 @@ static SEXP get_env_R(CFileInfo &File, TVarMap &Var, void *param)
 }
 
 
-/// get TVarMap from a variable name, the index of an INFO variable is read with
-///     up to 'num_thread' threads
+/// get TVarMap from a variable name, the index of an INFO or FORMAT variable is
+///     read with up to 'num_thread' threads
 COREARRAY_DLL_LOCAL TVarMap &VarGetStruct(CFileInfo &File, const string &name,
 	int num_thread)
 {
@@ -1478,7 +1447,7 @@ COREARRAY_DLL_LOCAL TVarMap &VarGetStruct(CFileInfo &File, const string &name,
 			CHECK_VARIANT_ONE_DIMENSION
 		} else if (strncmp(name.c_str(), "annotation/format/", 18) == 0)
 		{
-			vm.InitWtIndex(File, name + "/data", get_format);
+			vm.InitWtIndex(File, name + "/data", get_format, num_thread);
 			if (vm.NDim != 2)
 				throw ErrSeqArray(ERR_DIM, vm.Name.c_str());
 		} else

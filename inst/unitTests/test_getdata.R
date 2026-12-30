@@ -325,6 +325,8 @@ test_genotype_nthread <- function()
                                 nm, .useraw=u, nthread=nt))
                         }
                     }
+                    for (nm in c("$dosage_sp", "$dosage_sp2"))
+                        a[[nm]] <- seqGetData(f, nm, nthread=nt)
                     a$sxv <- seqGet2bGeno(f, nthread=nt)
                     a$vxs <- seqGet2bGeno(f, samp_by_var=FALSE, ext_nbyte=1L,
                         nthread=nt)
@@ -369,9 +371,17 @@ test_genotype_nthread <- function()
     # the example file
     f <- seqOpen(seqExampleFileName("gds"))
     on.exit(seqClose(f), add=TRUE)
-    for (nm in c("genotype", "$dosage", "$dosage_alt", "$dosage_alt2"))
-        checkIdentical(seqGetData(f, nm), seqGetData(f, nm, nthread=4L))
+    for (nm in c("genotype", "$dosage", "$dosage_alt", "$dosage_alt2",
+        "$dosage_sp", "$dosage_sp2", "phase", "annotation/format/DP"))
+    {
+        checkIdentical(seqGetData(f, nm), seqGetData(f, nm, nthread=4L),
+            paste("nthread: example,", nm))
+    }
     checkIdentical(seqGet2bGeno(f), seqGet2bGeno(f, nthread=4L))
+    # sparse and dense matrices
+    m1 <- seqGetData(f, "$dosage_alt", nthread=4L)
+    m2 <- as.matrix(seqGetData(f, "$dosage_sp", nthread=4L))
+    checkEquals(as.vector(m1), as.vector(m2), "nthread: sparse dosages")
     seqClose(f)
     on.exit(unlink(fn))
     checkIdentical(.gd_num_file(), num_file, "nthread: no file is open")
@@ -396,7 +406,7 @@ test_genotype_nthread_damaged <- function()
     num_file <- .gd_num_file()
     for (nt in c(1L, 8L))
     {
-        for (nm in c("genotype", "$dosage", "$dosage_alt"))
+        for (nm in c("genotype", "$dosage", "$dosage_alt", "$dosage_sp"))
         {
             checkException(seqGetData(f, nm, nthread=nt), silent=TRUE,
                 paste("nthread: damaged", nm, nt))
@@ -410,6 +420,104 @@ test_genotype_nthread_damaged <- function()
     seqSetFilter(f, variant.sel=1:100, verbose=FALSE)
     checkIdentical(seqGetData(f, "$dosage"), seqGetData(f, "$dosage",
         nthread=8L), "nthread: after an error")
+
+    invisible()
+}
+
+
+test_phase_format_nthread <- function()
+{
+    set.seed(1000L)
+    n <- 4000L
+    nsamp <- 40L
+    fn <- tempfile(fileext=".gds")
+    on.exit(unlink(fn))
+    num_file <- .gd_num_file()
+
+    # create a GDS file with many compressed blocks
+    f <- createfn.gds(fn)
+    on.exit(closefn.gds(f), add=TRUE, after=FALSE)
+    add <- function(node, name, val, storage, ...)
+    {
+        suppressWarnings(add.gdsn(node, name, val, storage=storage,
+            compress="ZIP_RA:16K", closezip=TRUE, ...))
+    }
+    put.attr.gdsn(f$root, "FileFormat", "SEQ_ARRAY")
+    put.attr.gdsn(f$root, "FileVersion", "v1.0")
+    addfolder.gdsn(f, "description")
+    add.gdsn(f, "sample.id", seq_len(nsamp))
+    add.gdsn(f, "variant.id", seq_len(n))
+    add.gdsn(f, "position", seq_len(n))
+    add.gdsn(f, "chromosome", rep("1", n))
+    add.gdsn(f, "allele", rep("A,C", n))
+    nd <- addfolder.gdsn(f, "genotype")
+    add(nd, "data", array(0L, c(3L, nsamp, n)), "bit2")
+    add(nd, "@data", rep(1L, n), "uint8", visible=FALSE)
+    nd <- addfolder.gdsn(f, "phase")
+    add(nd, "data", array(rbinom(2L*nsamp*n, 1L, 0.5), c(2L, nsamp, n)), "bit1")
+    nd <- addfolder.gdsn(f, "annotation")
+    addfolder.gdsn(nd, "info")
+    nd <- addfolder.gdsn(nd, "format")
+    # one value for each variant, or a variable length
+    idx <- list(one=rep(1L, n), bit=rbinom(n, 1L, 0.7),
+        int=sample(0:3, n, TRUE))
+    for (nm in names(idx))
+    {
+        m <- nsamp * sum(idx[[nm]])
+        i <- sample(-90:90, m, TRUE)
+        zero <- i
+        zero[runif(m) < 0.8] <- 0L
+        v <- list(vl_int=i*50L, uint8=abs(i), packedreal16=round(rnorm(m), 2L),
+            string=sample(c("", "a", "bcd"), m, TRUE), sp.int32=zero,
+            logical=sample(c(TRUE, FALSE, NA), m, TRUE))
+        for (s in names(v))
+        {
+            d <- addfolder.gdsn(nd, paste0(nm, "_", s))
+            add(d, "data", matrix(v[[s]], nrow=nsamp), s)
+            add(d, "@data", idx[[nm]], if (nm=="int") "int32" else "bit1",
+                visible=FALSE)
+        }
+    }
+    vars <- c("phase", paste0("annotation/format/", ls.gdsn(nd)),
+        "annotation/format/@int_uint8")
+    closefn.gds(f)
+    on.exit(unlink(fn))
+
+    f <- seqOpen(fn)
+    on.exit(seqClose(f), add=TRUE, after=FALSE)
+    vsel <- list(all=seq_len(n), none=integer(), run=1001:2003,
+        sparse=sort(sample.int(n, 15L)), last=n)
+    ssel <- list(all=seq_len(nsamp), some=sort(sample.int(nsamp, 11L)))
+    # .useraw, .padNA, .tolist
+    opt <- list(list(FALSE, TRUE, FALSE), list(TRUE, FALSE, FALSE),
+        list(NA, TRUE, TRUE))
+    for (s in names(ssel))
+    {
+        for (v in names(vsel))
+        {
+            seqSetFilter(f, sample.sel=ssel[[s]], variant.sel=vsel[[v]],
+                verbose=FALSE)
+            for (nm in vars)
+            {
+                for (k in opt)
+                {
+                    # it is slow to create a list for each of many variants
+                    if (isTRUE(k[[3L]]) && length(vsel[[v]]) > 100L) next
+                    run <- function(nt) seqGetData(f, nm, .useraw=k[[1L]],
+                        .padNA=k[[2L]], .tolist=k[[3L]], nthread=nt)
+                    v1 <- run(1L)
+                    for (nt in c(2L, 8L))
+                    {
+                        checkIdentical(v1, run(nt), paste("nthread:", s, v, nm,
+                            paste(k, collapse=","), nt))
+                    }
+                }
+            }
+        }
+    }
+    seqClose(f)
+    on.exit(unlink(fn))
+    checkIdentical(.gd_num_file(), num_file, "nthread: no file is open")
 
     invisible()
 }
