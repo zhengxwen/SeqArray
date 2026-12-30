@@ -484,7 +484,7 @@ seqRecompress <- function(gds.fn, compress=c("ZIP", "LZ4", "LZMA", "Ultra",
                 if (verbose)
                     cat("  MD5:", get.attr.gdsn(n)$md5, "\n", sep="")
             } else {
-                s <- setdiff(c("md5", "sha1", "sha256", "sha384", "sha512"),
+                s <- intersect(c("md5", "sha1", "sha256", "sha384", "sha512"),
                     names(get.attr.gdsn(n)))
                 if (length(s)) delete.attr.gdsn(n, s)
                 if (verbose) cat("\n")

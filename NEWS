@@ -93,6 +93,8 @@ BUG FIXES
       'sample.id' is a numeric vector starting with NA, e.g.,
       `seqSetFilter(f, variant.id=c(NA, 5))`
 
+    o `seqRecompress(, digest=FALSE)` failed with "No Attribute Name ('md5')"
+
 
 CHANGES IN VERSION 1.55.1
 -------------------------
