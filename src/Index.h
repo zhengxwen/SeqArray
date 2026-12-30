@@ -463,11 +463,21 @@ public:
 	///     not call any R function which allocates memory or gives an error
 	typedef void (*TProc)(PdAbstractArray node, int i, void *param);
 
-	/// constructor, called by the main thread; fewer threads are used if the
-	///     node can not be read in parallel, or it has only a few compressed
-	///     blocks
-	CThreadNodes(PdAbstractArray node, int num_thread)
-		{ _Obj = GDS_ParNode_Init(node, num_thread); }
+	/// constructor, called by the main thread; one thread is used if the file
+	///     can not be opened again; if 'by_block' is true, not more threads than
+	///     the compressed blocks, for a function called for each chromosome
+	///     which takes less time on processing the data than on reading, since
+	///     each time a thread decompresses a block from the beginning
+	CThreadNodes(PdAbstractArray node, int num_thread, bool by_block=false)
+	{
+		_Obj = GDS_ParNode_Init(node, num_thread);
+		const int n = GDS_ParNode_NumBlock(_Obj);
+		if (by_block && (n < NumThread()))
+		{
+			GDS_ParNode_Free(_Obj);
+			_Obj = GDS_ParNode_Init(node, n);
+		}
+	}
 	/// destructor, close the additional file handles
 	~CThreadNodes() { GDS_ParNode_Free(_Obj); }
 	/// the number of threads including the main thread

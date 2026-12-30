@@ -1607,7 +1607,7 @@ template<typename TIndex0, typename TIndex1> static SEXP find_match_index(
 		if (num_thread > n) num_thread = n;
 		if (num_thread > n1) num_thread = n1;
 	}
-	CThreadNodes nodes(GDS_R_SEXP2Obj(node, TRUE), num_thread);
+	CThreadNodes nodes(GDS_R_SEXP2Obj(node, TRUE), num_thread, true);
 	pm.Split(n0, n1, nodes.NumThread());
 	nodes.Run(TFindMatch<TIndex0, TIndex1>::Proc, &pm);
 

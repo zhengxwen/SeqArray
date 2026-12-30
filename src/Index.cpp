@@ -1331,7 +1331,7 @@ void CPositionCache::FindInRangeThread(const CChromIndex::TRangeList &run,
 	// at least one piece for each thread
 	const int n = pm.pieces.size();
 	if (n <= 0) return;
-	CThreadNodes nodes(_Node, (num_thread < n) ? num_thread : n);
+	CThreadNodes nodes(_Node, (num_thread < n) ? num_thread : n, true);
 	pm.nthread = nodes.NumThread();
 	nodes.Run(RangeThread, &pm);
 	SetMinMax(pm.pieces);
@@ -1443,7 +1443,7 @@ void CPositionCache::FindMatchThread(const CChromIndex::TRangeList &rng,
 	}
 	// at least one piece for each thread
 	const int n = pm.pieces.size();
-	CThreadNodes nodes(_Node, (num_thread < n) ? num_thread : n);
+	CThreadNodes nodes(_Node, (num_thread < n) ? num_thread : n, true);
 	pm.nthread = nodes.NumThread();
 	idx.resize(pm.nthread); pos.resize(pm.nthread);
 	nodes.Run(MatchThread, &pm);
