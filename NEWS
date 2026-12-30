@@ -11,9 +11,9 @@ NEW FEATURES
       alleles with multiple threads, each of which has its own handle of the
       GDS file; 1 by default (requires gdsfmt >= v1.50.4)
 
-    o new argument 'nthread' in `seqGetData()`: read genotypes, dosages, phases,
-      INFO and FORMAT variables with multiple threads; 1 by default (requires
-      gdsfmt >= v1.50.4)
+    o new argument 'nthread' in `seqGetData()`: read positions, alleles,
+      genotypes, dosages, phases, INFO and FORMAT variables with multiple
+      threads; 1 by default (requires gdsfmt >= v1.50.4)
 
     o new argument 'nthread' in `seqGet2bGeno()` for multiple threads; a number
       in 'parallel' is now the number of threads instead of processes

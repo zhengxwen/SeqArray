@@ -598,3 +598,58 @@ test_2bgeno_ds_nthread <- function()
 
     invisible()
 }
+
+
+test_position_allele_nthread <- function()
+{
+    set.seed(1000L)
+    n <- 200000L
+    fn <- tempfile(fileext=".gds")
+    on.exit(unlink(fn))
+    num_file <- .gd_num_file()
+
+    pos <- rep(cumsum(sample(1:9, n/2L, TRUE)), each=2L)
+    chr <- rep(c("1", "X"), c(150001L, 49999L))
+    ref <- sample(c("A", "C", "GT", strrep("ACGT", 20L)), n, TRUE)
+    alt <- sample(c("", "T", "G,TT", "<DEL>"), n, TRUE)
+    allele <- ifelse(alt == "", ref, paste0(ref, ",", alt))
+    f <- createfn.gds(fn)
+    put.attr.gdsn(f$root, "FileFormat", "SEQ_ARRAY")
+    put.attr.gdsn(f$root, "FileVersion", "v1.0")
+    addfolder.gdsn(f, "description")
+    addfolder.gdsn(f, "genotype")
+    add.gdsn(f, "sample.id", 1:2)
+    add.gdsn(f, "variant.id", seq_len(n))
+    add.gdsn(f, "position", pos, compress="ZIP_RA:16K", closezip=TRUE)
+    add.gdsn(f, "chromosome", chr, compress="ZIP_RA", closezip=TRUE)
+    add.gdsn(f, "allele", allele, compress="ZIP_RA:16K", closezip=TRUE)
+    closefn.gds(f)
+
+    f <- seqOpen(fn)
+    # including the variants far away from each other
+    for (i in list(seq_len(n), integer(), 50001:120000, sort(sample.int(n, 7L)),
+        c(1:3, 65539L, 65540L, n), n))
+    {
+        seqSetFilter(f, variant.sel=i, verbose=FALSE)
+        for (nt in c(1L, 2L, 8L))
+        {
+            get <- function(nm) seqGetData(f, nm, nthread=nt)
+            msg <- paste("nthread:", length(i), nt)
+            checkIdentical(get("position"), pos[i], msg)
+            checkIdentical(get("$ref"), ref[i], msg)
+            checkIdentical(get("$alt"), alt[i], msg)
+            checkIdentical(get("$num_allele"),
+                lengths(strsplit(allele[i], ",", fixed=TRUE)), msg)
+            s <- paste0(chr[i], ":", pos[i], recycle0=TRUE)
+            checkIdentical(get("$chrom_pos"), s, msg)
+            checkIdentical(get("$chrom_pos_allele"), paste0(s, "_",
+                gsub(",", "_", allele[i], fixed=TRUE), recycle0=TRUE), msg)
+            checkIdentical(get("$chrom_pos2"), seqGetData(f, "$chrom_pos2"),
+                msg)
+        }
+    }
+    seqClose(f)
+    checkIdentical(.gd_num_file(), num_file, "nthread: no file is open")
+
+    invisible()
+}

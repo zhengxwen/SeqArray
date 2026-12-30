@@ -218,11 +218,27 @@ static SEXP get_sample_1d(CFileInfo &File, TVarMap &Var, void *param)
 		GDS_R_READ_DEFAULT_MODE | (P->use_raw ? GDS_R_READ_ALLOW_RAW_TYPE : 0));
 }
 
-/// read the positions of selected variants (return an unprotected R object)
-static SEXP read_position(CFileInfo &File)
+/// read the positions of selected variants with up to 'nthread' threads
+///     (return an unprotected R object)
+static SEXP read_position(CFileInfo &File, int nthread)
 {
 	int n = File.VariantSelNum();
 	SEXP rv_ans = NEW_INTEGER(n);
+	if (nthread > n) nthread = n;
+	if (nthread > 1)
+	{
+		TSelection &Sel = File.Selection();
+		const C_BOOL *ss = Sel.pVariant() + Sel.varStart;
+		C_Int32 st = Sel.varStart, len = Sel.varEnd - Sel.varStart;
+		int *p = INTEGER(rv_ans);
+		// no R function is called with 'nodes', see array_read()
+		CThreadNodes nodes(File.PositionCache().Node(), nthread);
+		if (nodes.NumThread() > 1)
+		{
+			nodes.Read(&st, &len, &ss, p, svInt32);
+			return rv_ans;
+		}
+	}
 	if (n > 0)
 	{
 		// read via the positions cached in a sliding window, instead of
@@ -237,7 +253,7 @@ static SEXP read_position(CFileInfo &File)
 /// get position from 'position'
 static SEXP get_position(CFileInfo &File, TVarMap &Var, void *param)
 {
-	return read_position(File);
+	return read_position(File, ((const TParam*)param)->nthread);
 }
 
 /// get chromosome from 'chromosome'
@@ -650,68 +666,222 @@ static SEXP get_dosage_sp2(CFileInfo &File, TVarMap &Var, void *param)
 		&CApply_Variant_Dosage::ReadDosageAlt_p);
 }
 
+/// Read the selected alleles with multiple threads
+struct COREARRAY_DLL_LOCAL TReadAllele
+{
+	/// called by the i-th thread for the idx-th selected variant, no R function
+	///     should be called
+	typedef void (*TProc)(const string &s, C_Int64 idx, int i, void *param);
+	/// the variants read by a thread
+	struct TPart
+	{
+		C_Int32 Start;  ///< the position of the first selected variant
+		C_Int64 Idx;    ///< the index of the first one in the selected variants
+		C_Int64 Count;  ///< the number of selected variants
+	};
+	vector<TPart> Parts;  ///< one for each thread
+	const C_BOOL *Sel;    ///< the selection of variants
+	C_Int32 End;          ///< the end of the selected variants
+	TProc Proc;
+	void *Param;
+
+	/// called by each thread
+	static void ThreadProc(PdAbstractArray node, int i, void *param)
+	{
+		const int BUF_SIZE = 1024;
+		// not decompress the unselected variants if there are at least GAP ones
+		const ptrdiff_t GAP = 65536;
+		const TReadAllele &pm = *(const TReadAllele*)param;
+		const C_BOOL *const end = pm.Sel + pm.End;
+		const C_BOOL *p = pm.Sel + pm.Parts[i].Start;
+		C_Int64 idx = pm.Parts[i].Idx, cnt = pm.Parts[i].Count;
+		vector<string> buf(BUF_SIZE);
+		while (cnt > 0)
+		{
+			// the selected ones in [p, last]
+			const C_BOOL *last = p, *next;
+			int n = 1;
+			while (true)
+			{
+				next = VEC_BOOL_FIND_TRUE(last + 1, end);
+				if ((n >= cnt) || (n >= BUF_SIZE) || (next - last > GAP)) break;
+				last = next; n++;
+			}
+			C_Int32 st = p - pm.Sel, len = last - p + 1;
+			GDS_Array_ReadDataEx(node, &st, &len, &p, &buf[0], svStrUTF8);
+			for (int j=0; j < n; j++)
+				(*pm.Proc)(buf[j], idx++, i, pm.Param);
+			cnt -= n; p = next;
+		}
+	}
+
+	/// call proc() for each of the selected variants with up to 'nthread'
+	///     threads; return false without reading if there is only one thread
+	static bool Run(CFileInfo &File, PdAbstractArray node, int nthread,
+		TProc proc, void *param)
+	{
+		const C_Int64 n = File.VariantSelNum();
+		if (nthread > n) nthread = n;
+		if (nthread <= 1) return false;
+		CThreadNodes nodes(node, nthread);
+		nthread = nodes.NumThread();
+		if (nthread <= 1) return false;
+		// divide the selected variants evenly
+		TReadAllele pm;
+		pm.Sel = File.Selection().pVariant();
+		pm.End = File.Selection().varEnd;
+		pm.Proc = proc; pm.Param = param;
+		const C_BOOL *p = pm.Sel + File.Selection().varStart;
+		TPart v;
+		v.Idx = 0;
+		for (int i=0; i < nthread; i++)
+		{
+			v.Start = p - pm.Sel;
+			v.Count = n * (i+1) / nthread - v.Idx;
+			pm.Parts.push_back(v);
+			for (C_Int64 k=v.Count; k > 0; k--)
+				p = VEC_BOOL_FIND_TRUE(p + 1, pm.Sel + pm.End);
+			v.Idx += v.Count;
+		}
+		nodes.Run(ThreadProc, &pm);
+		return true;
+	}
+};
+
+
+/// Get the selected alleles one by one in the main thread, which are loaded
+///     by multiple threads before
+class COREARRAY_DLL_LOCAL CAlleleList
+{
+public:
+	enum TType { Full, Ref, Alt };
+
+	CAlleleList(CFileInfo &File, PdAbstractArray node, TType type, int nthread):
+		Type(type), Text((nthread > 1) ? nthread : 0),
+		Reader(node, File.Selection().pVariant(), File.Selection().varStart,
+			File.VariantSelNum())
+	{
+		if (!TReadAllele::Run(File, node, nthread, Append, this)) Text.clear();
+		iText = Pos = 0;
+		iBuf = nBuf = 0;
+	}
+
+	/// return the next one, or NULL if there is no more
+	const char *Next()
+	{
+		if (!Text.empty())
+		{
+			while ((iText < Text.size()) && (Pos >= Text[iText].size()))
+			{
+				string().swap(Text[iText]);  // release the memory
+				iText ++; Pos = 0;
+			}
+			if (iText >= Text.size()) return NULL;
+			const char *s = Text[iText].c_str() + Pos;
+			Pos += strlen(s) + 1;
+			return s;
+		} else {
+			// only one thread
+			if (iBuf >= nBuf)
+			{
+				Buffer.resize(1024);
+				iBuf = 0; nBuf = Reader.Read(&Buffer[0], 1024);
+				if (nBuf <= 0) return NULL;
+			}
+			string &s = Buffer[iBuf++];
+			size_t n;
+			const char *p = Trim(s.c_str(), n);
+			s[p - s.c_str() + n] = 0;
+			return p;
+		}
+	}
+
+private:
+	TType Type;
+	vector<string> Text;  ///< null-terminated strings loaded by each thread
+	size_t iText, Pos;    ///< the current position in Text
+	CVectorRead<string> Reader;  ///< used if there is only one thread
+	vector<string> Buffer;       ///< used with Reader
+	int iBuf, nBuf;              ///< used with Reader
+
+	/// get the reference or alternative allele(s), and its length
+	const char *Trim(const char *s, size_t &n) const
+	{
+		if (Type != Full)
+		{
+			const char *p = s;
+			while (*p!=',' && *p!=0) p++;
+			if (Type == Ref) { n = p - s; return s; }
+			s = (*p == ',') ? p+1 : p;
+		}
+		n = strlen(s);
+		return s;
+	}
+
+	/// called by the i-th thread
+	static void Append(const string &s, C_Int64 idx, int i, void *param)
+	{
+		CAlleleList &obj = *(CAlleleList*)param;
+		size_t n;
+		const char *p = obj.Trim(s.c_str(), n);
+		obj.Text[i].append(p, n).push_back(0);
+	}
+};
+
+
+/// called by a thread for the number of alleles of the idx-th selected variant
+static void get_num_allele_thread(const string &s, C_Int64 idx, int, void *param)
+{
+	((int*)param)[idx] = GetNumOfAllele(s.c_str());
+}
+
 /// get the number of alleles for each variant
 static SEXP get_num_allele(CFileInfo &File, TVarMap &Var, void *param)
 {
+	const TParam *P = (const TParam*)param;
 	TSelection &Sel = File.Selection();
 	ssize_t num = File.VariantSelNum();
 	SEXP rv_ans = PROTECT(NEW_INTEGER(num));
-	CVectorRead<string> D(Var.Obj, Sel.pVariant(), Sel.varStart, num);
-	vector<string> buffer(1024);
-	int n, *p = INTEGER(rv_ans);
-	while ((n = D.Read(&buffer[0], 1024)) > 0)
+	int *p = INTEGER(rv_ans);
+	if (!TReadAllele::Run(File, Var.Obj, P->nthread, get_num_allele_thread, p))
 	{
-		for (int i=0; i < n; i++)
-			*p++ = GetNumOfAllele(buffer[i].c_str());
+		CVectorRead<string> D(Var.Obj, Sel.pVariant(), Sel.varStart, num);
+		vector<string> buffer(1024);
+		int n;
+		while ((n = D.Read(&buffer[0], 1024)) > 0)
+		{
+			for (int i=0; i < n; i++)
+				*p++ = GetNumOfAllele(buffer[i].c_str());
+		}
 	}
 	UNPROTECT(1);
 	return rv_ans;
 }
 
-/// get the reference allele for each variant
+/// get the reference or alternative allele(s)
+static SEXP get_allele(CFileInfo &File, TVarMap &Var, void *param,
+	CAlleleList::TType type)
+{
+	const TParam *P = (const TParam*)param;
+	SEXP rv_ans = PROTECT(NEW_CHARACTER(File.VariantSelNum()));
+	CAlleleList List(File, Var.Obj, type, P->nthread);
+	R_xlen_t k = 0;
+	while (const char *s = List.Next())
+		SET_STRING_ELT(rv_ans, k++, Rf_mkChar(s));
+	UNPROTECT(1);
+	return rv_ans;
+}
+
+/// get reference allele
 static SEXP get_ref_allele(CFileInfo &File, TVarMap &Var, void *param)
 {
-	TSelection &Sel = File.Selection();
-	ssize_t num = File.VariantSelNum();
-	SEXP rv_ans = PROTECT(NEW_CHARACTER(num));
-	CVectorRead<string> D(Var.Obj, Sel.pVariant(), Sel.varStart, num);
-	vector<string> buffer(1024);
-	int n, k = 0;
-	while ((n = D.Read(&buffer[0], 1024)) > 0)
-	{
-		for (int i=0; i < n; i++)
-		{
-			const char *p = buffer[i].c_str();
-			size_t m = 0;
-			for (const char *s=p; *s!=',' && *s!=0; s++) m++;
-			SET_STRING_ELT(rv_ans, k++, Rf_mkCharLen(p, m));
-		}
-	}
-	UNPROTECT(1);
-	return rv_ans;
+	return get_allele(File, Var, param, CAlleleList::Ref);
 }
 
-/// get the alternative allele for each variant
+/// get alternative allele
 static SEXP get_alt_allele(CFileInfo &File, TVarMap &Var, void *param)
 {
-	TSelection &Sel = File.Selection();
-	ssize_t num = File.VariantSelNum();
-	SEXP rv_ans = PROTECT(NEW_CHARACTER(num));
-	CVectorRead<string> D(Var.Obj, Sel.pVariant(), Sel.varStart, num);
-	vector<string> buffer(1024);
-	int n, k = 0;
-	while ((n = D.Read(&buffer[0], 1024)) > 0)
-	{
-		for (int i=0; i < n; i++)
-		{
-			const char *p = buffer[i].c_str();
-			for (; *p!=',' && *p!=0;) p++;
-			if (*p == ',') p++;
-			SET_STRING_ELT(rv_ans, k++, Rf_mkChar(p));
-		}
-	}
-	UNPROTECT(1);
-	return rv_ans;
+	return get_allele(File, Var, param, CAlleleList::Alt);
 }
 
 /// get the combination of chromosome and position ($chrom_pos)
@@ -723,7 +893,8 @@ static SEXP get_chrom_pos(CFileInfo &File, TVarMap &Var, void *param)
 	{
 		CChromIndex &Chrom = File.Chromosome();
 		TSelection &Sel = File.Selection();
-		SEXP Pos = PROTECT(read_position(File));  // selected positions
+		// selected positions
+		SEXP Pos = PROTECT(read_position(File, ((const TParam*)param)->nthread));
 		const int *pos = INTEGER(Pos);
 		C_BOOL *s = Sel.pVariant() + Sel.varStart;
 		size_t p = 0, i = Sel.varStart;
@@ -752,7 +923,8 @@ static SEXP get_chrom_pos2(CFileInfo &File, TVarMap &Var, void *param)
 	{
 		CChromIndex &Chrom = File.Chromosome();
 		TSelection &Sel = File.Selection();
-		SEXP Pos = PROTECT(read_position(File));  // selected positions
+		// selected positions
+		SEXP Pos = PROTECT(read_position(File, ((const TParam*)param)->nthread));
 		const int *pos = INTEGER(Pos);
 		C_BOOL *s = Sel.pVariant() + Sel.varStart;
 		size_t p = 0, i = Sel.varStart;
@@ -789,32 +961,29 @@ static SEXP get_chrom_pos2(CFileInfo &File, TVarMap &Var, void *param)
 /// get the combination of chromosome, position and allele ($chrom_pos_allele)
 static SEXP get_chrom_pos_allele(CFileInfo &File, TVarMap &Var, void *param)
 {
-	TSelection &Sel = File.Selection();
+	const TParam *P = (const TParam*)param;
 	CChromIndex &Chrom = File.Chromosome();
-	ssize_t num = File.VariantSelNum();
-	SEXP rv_ans = PROTECT(NEW_CHARACTER(num));
-	SEXP Pos = PROTECT(read_position(File));  // selected positions
+	SEXP rv_ans = PROTECT(NEW_CHARACTER(File.VariantSelNum()));
+	// selected positions
+	SEXP Pos = PROTECT(read_position(File, P->nthread));
 	const int *PosSel = INTEGER(Pos);
-	C_BOOL *sel = Sel.pVariant();
-	CVectorRead<string> D(Var.Obj, sel, Sel.varStart, num);
-	C_BOOL *psel = sel + Sel.varStart;
-	vector<string> buffer(1024);
+	CAlleleList List(File, Var.Obj, CAlleleList::Full, P->nthread);
+	const C_BOOL *const sel = File.Selection().pVariant();
+	const C_BOOL *psel = sel + File.Selection().varStart;
 	char strbuf[8192] = { 0 };
-	int n, k = 0;
-	while ((n = D.Read(&buffer[0], 1024)) > 0)
+	R_xlen_t k = 0;
+	while (const char *allele = List.Next())
 	{
-		for (int i=0; i < n; i++)
-		{
-			while (!*psel) psel++;
-			size_t j = (psel++) - sel;
-			const int pos = PosSel[k];
-			const char *chr = Chrom[j].c_str();
-			const char *allele = buffer[i].c_str();
-			for (char *p=(char*)allele; *p; p++)
-				if (*p == ',') *p = '_';
-			snprintf(strbuf, sizeof(strbuf), "%s:%d_%s", chr, pos, allele);
-			SET_STRING_ELT(rv_ans, k++, Rf_mkChar(strbuf));
-		}
+		while (!*psel) psel++;
+		size_t j = (psel++) - sel;
+		const int m = snprintf(strbuf, sizeof(strbuf), "%s:%d_",
+			Chrom[j].c_str(), PosSel[k]);
+		// replace commas with underscores
+		char *p = strbuf + m, *end = strbuf + sizeof(strbuf) - 1;
+		for (; *allele && (p < end); allele++)
+			*p++ = (*allele != ',') ? *allele : '_';
+		*p = 0;
+		SET_STRING_ELT(rv_ans, k++, Rf_mkChar(strbuf));
 	}
 	UNPROTECT(2);
 	return rv_ans;

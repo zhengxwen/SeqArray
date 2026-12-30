@@ -94,9 +94,8 @@ blocks.
 read-only, or is not a local file; (2) the compression method does not support
 random access (i.e., its name does not end with "_RA"), or there is only one
 compressed block; (3) a FORMAT variable is stored in a sparse array (e.g.,
-\code{"sp.real32"}); (4) it is \code{"position"}, \code{"chromosome"},
-\code{"$ref"}, \code{"$alt"}, \code{"$num_allele"}, \code{"$chrom_pos"} or
-similar, or a variable of samples.
+\code{"sp.real32"}); (4) it is \code{"chromosome"} or \code{"$chromosome"}, or a
+variable of samples.
 }
 
 \author{Xiuwen Zheng}
