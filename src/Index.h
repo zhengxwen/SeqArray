@@ -164,8 +164,9 @@ public:
 	CIndex();
 
 	/// load data and represent as run-length encoding, or one bit per variant
-	///     if all values are 0 or 1 and it uses less memory
-	void Init(PdContainer Obj, const char *varname);
+	///     if all values are 0 or 1 and it uses less memory; a dBit1 node is
+	///     read with up to 'num_thread' threads
+	void Init(PdContainer Obj, const char *varname, int num_thread=1);
 	/// load data and represent as run-length encoding
 	void InitOne(int num);
 	/// return the accumulated sum of values and current value in Lengths and Values given by a position
@@ -209,6 +210,9 @@ protected:
 	/// the number of ones in Bits before each block of 512 variants
 	vector<C_UInt32> BitSum;
 
+	/// read a dBit1 node to Bits with multiple threads, or return false without
+	///     reading if there is only one thread
+	bool ReadBits(PdContainer Obj, int num_thread);
 	/// append the runs of the first 'n' variants in Bits to Values and Lengths
 	void BitsToRLE(size_t n);
 	/// return the value of a variant in Bits
@@ -426,8 +430,10 @@ public:
 	TVarMap();       ///< constructor
 	/// initialize assuming no indexing
 	void Init(CFileInfo &file, const string &varnm, TFunction fc);
-	/// initialize with possible indexing
-	void InitWtIndex(CFileInfo &file, const string &varnm, TFunction fc);
+	/// initialize with possible indexing, which is read with up to 'num_thread'
+	///     threads
+	void InitWtIndex(CFileInfo &file, const string &varnm, TFunction fc,
+		int num_thread=1);
 
 private:
 	void get_obj(CFileInfo &file, const string &varnm);
@@ -457,6 +463,10 @@ public:
 	///     all of the threads; the first error is thrown after they finish
 	inline void Run(TProc proc, void *param)
 		{ GDS_ParNode_Run(_Obj, proc, param); }
+	/// the same as GDS_Array_ReadDataEx() using all of the threads
+	inline void Read(const C_Int32 *start, const C_Int32 *length,
+		const C_BOOL *const sel[], void *out, enum C_SVType sv)
+		{ GDS_ParNode_ReadDataEx(_Obj, start, length, sel, out, sv); }
 
 private:
 	PdParNode _Obj;  ///< the GDS node of each thread
@@ -623,7 +633,8 @@ extern std::map<int, CFileInfo> COREARRAY_DLL_LOCAL GDSFile_ID_Info;
 COREARRAY_DLL_LOCAL CFileInfo &GetFileInfo(SEXP gdsfile);
 
 /// get TVarMap from a variable name
-COREARRAY_DLL_LOCAL TVarMap &VarGetStruct(CFileInfo &File, const string &name);
+COREARRAY_DLL_LOCAL TVarMap &VarGetStruct(CFileInfo &File, const string &name,
+	int num_thread=1);
 
 
 /// Vector read from a GDS node

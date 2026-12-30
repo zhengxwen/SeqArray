@@ -543,9 +543,11 @@ seqGetFilter <- function(gdsfile, .useraw=FALSE)
 # Get data from a working space with selected samples and variants
 #
 seqGetData <- function(gdsfile, var.name, .useraw=FALSE, .padNA=TRUE,
-    .tolist=FALSE, .envir=NULL)
+    .tolist=FALSE, .envir=NULL, nthread=1L)
 {
     # check
+    stopifnot(is.numeric(nthread), length(nthread)==1L, is.finite(nthread),
+        nthread >= 1L)
     if (is.character(gdsfile))
     {
         gdsfile <- seqOpen(gdsfile, allow.duplicate=TRUE)
@@ -553,7 +555,8 @@ seqGetData <- function(gdsfile, var.name, .useraw=FALSE, .padNA=TRUE,
     } else {
         stopifnot(inherits(gdsfile, "SeqVarGDSClass"))
     }
-    .Call(SEQ_GetData, gdsfile, var.name, .useraw, .padNA, .tolist, .envir)
+    .Call(SEQ_GetData, gdsfile, var.name, .useraw, .padNA, .tolist, .envir,
+        as.integer(nthread))
 }
 
 print.SeqVarDataList <- function(x, ...) str(x)

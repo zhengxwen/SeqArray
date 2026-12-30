@@ -134,9 +134,50 @@ C_Int64 CIndex::BitRank(size_t pos) const
 	return s;
 }
 
-void CIndex::Init(PdContainer Obj, const char *varname)
+/// the number of variants read each time in CIndex, a multiple of 64
+static const ssize_t INDEX_BUF_SIZE = 65536;
+
+/// the parameters of read_bits_thread()
+struct TReadBits
 {
-	const ssize_t SIZE = 65536;  // a multiple of 64
+	C_UInt64 *bits;  ///< the output
+	size_t n;        ///< the number of variants
+	int nthread;     ///< the number of threads
+};
+
+/// called by the i-th thread to read its own part of a dBit1 node
+static void read_bits_thread(PdAbstractArray node, int i, void *param)
+{
+	const TReadBits &pm = *(const TReadBits*)param;
+	C_BOOL buf[INDEX_BUF_SIZE];
+	// the variants are divided evenly, no two threads write the same element
+	//     of 'bits', since INDEX_BUF_SIZE is a multiple of 64
+	const C_Int64 nb = (pm.n + INDEX_BUF_SIZE - 1) / INDEX_BUF_SIZE;
+	for (C_Int64 k=nb*i/pm.nthread, ke=nb*(i+1)/pm.nthread; k < ke; k++)
+	{
+		const C_Int64 st = k * INDEX_BUF_SIZE, m = pm.n - st;
+		C_Int32 start = st, n = (m < INDEX_BUF_SIZE) ? m : INDEX_BUF_SIZE;
+		GDS_Array_ReadData(node, &start, &n, buf, svInt8);
+		C_UInt64 *pw = pm.bits + (st >> 6);
+		for (C_Int32 j=0; j < n; j+=64)
+			*pw++ = bit_pack(buf + j, (n - j < 64) ? (n - j) : 64);
+	}
+}
+
+bool CIndex::ReadBits(PdContainer Obj, int num_thread)
+{
+	// no R function is called here, so the additional files are always closed
+	CThreadNodes nodes(Obj, num_thread);
+	if (nodes.NumThread() <= 1) return false;
+	TReadBits pm;
+	pm.bits = &Bits[0]; pm.n = TotalLength; pm.nthread = nodes.NumThread();
+	nodes.Run(read_bits_thread, &pm);
+	return true;
+}
+
+void CIndex::Init(PdContainer Obj, const char *varname, int num_thread)
+{
+	const ssize_t SIZE = INDEX_BUF_SIZE;
 	// not on the stack, since an exception (e.g., a damaged index) crashes R on
 	//     Linux ARM64 if a function has more than 256KB on the stack (GCC bug)
 	vector<int> BufInt(SIZE);
@@ -160,8 +201,8 @@ void CIndex::Init(PdContainer Obj, const char *varname)
 	// use Bits until there is a value > 1
 	bool use_bit = true;
 	Bits.resize((TotalLength + 63) >> 6);
-	size_t n_run = 0;    // the number of runs in Bits
-	C_UInt64 last = 0;   // the last value in Bits
+	if (is_bit1 && (num_thread > 1) && ReadBits(Obj, num_thread))
+		n = 0;  // all values are in Bits
 
 	for (size_t start=0; n > 0; )
 	{
@@ -190,17 +231,9 @@ void CIndex::Init(PdContainer Obj, const char *varname)
 		}
 		if (use_bit)
 		{
-			if (start == 0) { n_run = 1; last = (BufBit[0] != 0); }
 			C_UInt64 *pw = &Bits[start >> 6];
 			for (ssize_t i=0; i < m; i+=64)
-			{
-				const size_t k = (m - i < 64) ? (m - i) : 64;
-				const C_UInt64 w = bit_pack(BufBit + i, k);
-				// ones if different from the previous value
-				n_run += POPCNT_U64((w ^ ((w << 1) | last)) & bit_mask(k));
-				last = w >> 63;
-				*pw++ = w;
-			}
+				*pw++ = bit_pack(BufBit + i, (m - i < 64) ? (m - i) : 64);
 		} else {
 			for (ssize_t i=0; i < m; )
 			{
@@ -216,6 +249,17 @@ void CIndex::Init(PdContainer Obj, const char *varname)
 
 	if (use_bit)
 	{
+		// the number of runs in Bits
+		size_t n_run = 0;
+		C_UInt64 last = Bits.empty() ? 0 : (~Bits[0] & 1);
+		for (size_t i=0; i < Bits.size(); i++)
+		{
+			const C_UInt64 w = Bits[i];
+			const size_t k = TotalLength - (i << 6);
+			// ones if different from the previous value
+			n_run += POPCNT_U64((w ^ ((w << 1) | last)) & bit_mask(k));
+			last = w >> 63;
+		}
 		// use the one with less memory
 		const size_t n_sum = (Bits.size() + 7) >> 3;
 		if (n_run*(sizeof(int) + sizeof(C_UInt32)) <=
@@ -1066,7 +1110,8 @@ void TVarMap::Init(CFileInfo &file, const string &varnm, TFunction fc)
 	Func = fc;
 }
 
-void TVarMap::InitWtIndex(CFileInfo &file, const string &varnm, TFunction fc)
+void TVarMap::InitWtIndex(CFileInfo &file, const string &varnm, TFunction fc,
+	int num_thread)
 {
 	Name = varnm;
 	get_obj(file, varnm);
@@ -1080,7 +1125,7 @@ void TVarMap::InitWtIndex(CFileInfo &file, const string &varnm, TFunction fc)
 	PdAbstractArray N = file.GetObj(idx_name.c_str(), FALSE);
 	if (N)
 	{
-		Index.Init(N, idx_name.c_str());
+		Index.Init(N, idx_name.c_str(), num_thread);
 		GDS_Node_Unload(N);
 		// the values in a damaged index could be huge, and then the reading uses
 		//     a huge amount of memory

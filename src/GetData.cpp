@@ -81,13 +81,15 @@ struct COREARRAY_DLL_LOCAL TParam
 	int padNA;
 	int tolist;
 	SEXP Env;
+	int nthread;  ///< the number of threads
 	/// constructor
-	TParam(int _useraw, int _padNA, int _tolist, SEXP _Env)
+	TParam(int _useraw, int _padNA, int _tolist, SEXP _Env, int _nthread)
 	{
 		use_raw = _useraw;
 		padNA = _padNA;
 		tolist = _tolist;
 		Env = _Env;
+		nthread = _nthread;
 	}
 };
 
@@ -95,6 +97,78 @@ struct COREARRAY_DLL_LOCAL TParam
 // ===========================================================
 // Get data from a working space
 // ===========================================================
+
+/// the same as GDS_R_Array_Read(), but read a one-dimensional node with up to
+///     'nthread' threads; one thread is used for logical and RAW values
+///     (return an unprotected R object)
+static SEXP array_read(PdAbstractArray Obj, const C_Int32 *Start,
+	const C_Int32 *Length, const C_BOOL *const Sel[], C_UInt32 UseMode,
+	int nthread)
+{
+	if ((nthread > 1) && (GDS_Array_DimCnt(Obj) == 1))
+	{
+		const enum C_SVType sv = GDS_Array_GetSVType(Obj);
+		// the number of selected values, at least one for each thread
+		const size_t n = vec_i8_cnt_nonzero((const int8_t*)Sel[0], Length[0]);
+		if ((size_t)nthread > n) nthread = n;
+
+		// An R error does not call the destructor of CThreadNodes, which closes
+		//     the additional files, so no R function is called with 'nodes'
+		if (nthread <= 1)
+		{
+			// use GDS_R_Array_Read()
+		} else if (COREARRAY_SV_INTEGER(sv))
+		{
+			if (!(UseMode & GDS_R_READ_ALLOW_RAW_TYPE) && !GDS_R_Is_Logical(Obj))
+			{
+				SEXP rv_ans = PROTECT(NEW_INTEGER(n));
+				int *p = INTEGER(rv_ans);
+				{
+					CThreadNodes nodes(Obj, nthread);
+					nodes.Read(Start, Length, Sel, p, svInt32);
+				}
+				UNPROTECT(1 + GDS_R_Set_IfFactor(Obj, rv_ans));
+				return rv_ans;
+			}
+		} else if (COREARRAY_SV_FLOAT(sv))
+		{
+			SEXP rv_ans = PROTECT(NEW_NUMERIC(n));
+			double *p = REAL(rv_ans);
+			{
+				CThreadNodes nodes(Obj, nthread);
+				nodes.Read(Start, Length, Sel, p, svFloat64);
+			}
+			UNPROTECT(1);
+			return rv_ans;
+		} else if (COREARRAY_SV_STRING(sv))
+		{
+			vector<string> buf;
+			{
+				CThreadNodes nodes(Obj, nthread);
+				if (nodes.NumThread() > 1)
+				{
+					buf.resize(n);
+					nodes.Read(Start, Length, Sel, &buf[0], svStrUTF8);
+				}
+			}
+			if (!buf.empty())
+			{
+				SEXP rv_ans = PROTECT(NEW_CHARACTER(n));
+				for (size_t i=0; i < n; i++)
+				{
+					string &s = buf[i];
+					SET_STRING_ELT(rv_ans, i,
+						Rf_mkCharLenCE(s.c_str(), s.size(), CE_UTF8));
+					string().swap(s);  // release the memory
+				}
+				UNPROTECT(1);
+				return rv_ans;
+			}
+		}
+	}
+
+	return GDS_R_Array_Read(Obj, Start, Length, Sel, UseMode);
+}
 
 /// get sample id from 'sample.id'
 static SEXP get_sample_1d(CFileInfo &File, TVarMap &Var, void *param)
@@ -244,8 +318,9 @@ static SEXP get_data_1d(CFileInfo &File, TVarMap &Var, void *param)
 	C_BOOL *ss = Sel.pVariant() + Sel.varStart;
 	C_Int32 dimst  = Sel.varStart;
 	C_Int32 dimcnt = Sel.varEnd - Sel.varStart;
-	return GDS_R_Array_Read(Var.Obj, &dimst, &dimcnt, &ss,
-		GDS_R_READ_DEFAULT_MODE | (P->use_raw ? GDS_R_READ_ALLOW_RAW_TYPE : 0));
+	return array_read(Var.Obj, &dimst, &dimcnt, &ss,
+		GDS_R_READ_DEFAULT_MODE | (P->use_raw ? GDS_R_READ_ALLOW_RAW_TYPE : 0),
+		P->nthread);
 }
 
 /// get if I32 is needed for genotypes or not
@@ -960,7 +1035,7 @@ static SEXP get_info(CFileInfo &File, TVarMap &Var, void *param)
 			ss[1] = NeedArrayTRUEs(Var.Dim[1]);
 		C_Int32 dimst[2]  = { C_Int32(Sel.varStart), 0 };
 		C_Int32 dimcnt[2] = { C_Int32(Sel.varEnd-Sel.varStart), Var.Dim[1] };
-		rv_ans = GDS_R_Array_Read(Var.Obj, dimst, dimcnt, ss, UseMode);
+		rv_ans = array_read(Var.Obj, dimst, dimcnt, ss, UseMode, P->nthread);
 		if (Var.IsBit1)
 		{
 			PROTECT(rv_ans);
@@ -984,7 +1059,8 @@ static SEXP get_info(CFileInfo &File, TVarMap &Var, void *param)
 			dimcnt[0] = var_count;
 			ss[1] = NeedArrayTRUEs(dimcnt[1]);
 		}
-		SEXP val = PROTECT(GDS_R_Array_Read(Var.Obj, dimst, dimcnt, ss, UseMode));
+		SEXP val = PROTECT(array_read(Var.Obj, dimst, dimcnt, ss, UseMode,
+			P->nthread));
 		if (Var.IsBit1)
 		{
 			UNPROTECT(1);
@@ -1296,8 +1372,10 @@ static SEXP get_env_R(CFileInfo &File, TVarMap &Var, void *param)
 }
 
 
-/// get TVarMap from a variable name
-COREARRAY_DLL_LOCAL TVarMap &VarGetStruct(CFileInfo &File, const string &name)
+/// get TVarMap from a variable name, the index of an INFO variable is read with
+///     up to 'num_thread' threads
+COREARRAY_DLL_LOCAL TVarMap &VarGetStruct(CFileInfo &File, const string &name,
+	int num_thread)
 {
 	// find variable
 	map<string, TVarMap> &VarMap = File.VarMap();
@@ -1396,7 +1474,7 @@ COREARRAY_DLL_LOCAL TVarMap &VarGetStruct(CFileInfo &File, const string &name)
 		{
 			if (name.find('@') == string::npos)
 			{
-				vm.InitWtIndex(File, name, get_info);
+				vm.InitWtIndex(File, name, get_info, num_thread);
 				if ((vm.NDim != 1) && (vm.NDim != 2))
 					throw ErrSeqArray(ERR_DIM, name.c_str());
 			} else {
@@ -1447,11 +1525,11 @@ COREARRAY_DLL_LOCAL TVarMap &VarGetStruct(CFileInfo &File, const string &name)
 }
 
 
-/// get data from a SeqArray GDS file
+/// get data from a SeqArray GDS file with up to 'nthread' threads
 static SEXP VarGetData(CFileInfo &File, const string &name, int use_raw,
-	int padNA, int tolist, SEXP Env)
+	int padNA, int tolist, SEXP Env, int nthread=1)
 {
-	TVarMap &vm = VarGetStruct(File, name);
+	TVarMap &vm = VarGetStruct(File, name, nthread);
 	if (vm.Obj)
 	{
 		PdGDSObj node;
@@ -1463,7 +1541,7 @@ static SEXP VarGetData(CFileInfo &File, const string &name, int use_raw,
 			vm.ObjID = node_id;
 		}
 	}
-	TParam param(use_raw, padNA, tolist, Env);
+	TParam param(use_raw, padNA, tolist, Env, nthread);
 	return (*vm.Func)(File, vm, &param);
 }
 
@@ -1479,7 +1557,7 @@ extern "C"
 
 /// Get data from a working space
 COREARRAY_DLL_EXPORT SEXP SEQ_GetData(SEXP gdsfile, SEXP var_name, SEXP UseRaw,
-	SEXP PadNA, SEXP ToList, SEXP Env)
+	SEXP PadNA, SEXP ToList, SEXP Env, SEXP num_thread)
 {
 	// var.name
 	if (!Rf_isString(var_name))
@@ -1503,6 +1581,8 @@ COREARRAY_DLL_EXPORT SEXP SEQ_GetData(SEXP gdsfile, SEXP var_name, SEXP UseRaw,
 		if (!Rf_isEnvironment(Env) && !Rf_isVectorList(Env))
 			Rf_error("'envir' should be an environment and list object.");
 	}
+	// nthread
+	const int nthread = Rf_asInteger(num_thread);
 	// if var.name = character()
 	if (nlen <= 0) return R_NilValue;
 
@@ -1513,14 +1593,14 @@ COREARRAY_DLL_EXPORT SEXP SEQ_GetData(SEXP gdsfile, SEXP var_name, SEXP UseRaw,
 		if (nlen == 1)
 		{
 			rv_ans = VarGetData(File, CHAR(STRING_ELT(var_name, 0)), use_raw,
-				padNA, tolist, Env);
+				padNA, tolist, Env, nthread);
 		} else {
 			rv_ans = PROTECT(NEW_LIST(nlen));
 			for (int i=0; i < nlen; i++)
 			{
 				SET_VECTOR_ELT(rv_ans, i,
 					VarGetData(File, CHAR(STRING_ELT(var_name, i)), use_raw,
-					padNA, tolist, Env));
+					padNA, tolist, Env, nthread));
 			}
 			SEXP nm = Rf_getAttrib(var_name, R_NamesSymbol);
 			if (nm == R_NilValue) nm = var_name;
