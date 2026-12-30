@@ -7,7 +7,7 @@
 \usage{
 seqRecompress(gds.fn,
     compress=c("ZIP", "LZ4", "LZMA", "Ultra", "UltraMax", "none"),
-    exclude=character(), optimize=TRUE, digest=TRUE, verbose=TRUE)
+    exclude=character(), optimize=TRUE, digest=TRUE, nthread=1L, verbose=TRUE)
 }
 \arguments{
     \item{gds.fn}{the file name of SeqArray file}
@@ -17,6 +17,7 @@ seqRecompress(gds.fn,
         \code{\link[gdsfmt]{cleanup.gds}}}
     \item{digest}{a logical value (TRUE/FALSE), whether adding md5 hash codes to
         the GDS file}
+    \item{nthread}{the number of threads for compressing the data, see details}
     \item{verbose}{if \code{TRUE}, show information}
 }
 \details{
@@ -36,6 +37,14 @@ ratio, but with bad luck this can also make it worse.
     \code{ls.gdsn(gdsfile, include.hidden=TRUE, recursive=TRUE)} returns a list
 of GDS nodes to be re-compressed, and users can specify the excluded nodes in
 the argument \code{exclude}.
+
+    With \code{nthread > 1}, multiple threads are used for a GDS node with
+enough data (e.g., at least 8MB before compression), see
+\code{\link[gdsfmt]{compression.gdsn}}. One thread is used for \code{"Ultra"}
+and \code{"UltraMax"}, since each thread would need more than 5GB of memory.
+The data are the same, but the compressed data and their md5 hash codes could be
+different from \code{nthread=1}; they do not depend on the number of threads if
+it is more than one.
 }
 \value{
     None.

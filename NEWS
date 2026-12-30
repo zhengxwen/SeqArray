@@ -22,6 +22,9 @@ NEW FEATURES
     o new argument 'nthread' in `seqGet2bGeno()` for multiple threads; a number
       in 'parallel' is now the number of threads instead of processes
 
+    o new argument 'nthread' in `seqRecompress()` for compressing with multiple
+      threads
+
 UTILITIES
 
     o `seqSetFilterPos()` reads the positions once and piece by piece instead

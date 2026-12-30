@@ -404,13 +404,15 @@ seqExport <- function(gdsfile, out.fn, info.var=NULL, fmt.var=NULL,
 #
 seqRecompress <- function(gds.fn, compress=c("ZIP", "LZ4", "LZMA", "Ultra",
     "UltraMax", "none"), exclude=character(), optimize=TRUE, digest=TRUE,
-    verbose=TRUE)
+    nthread=1L, verbose=TRUE)
 {
     # check
     stopifnot(is.character(gds.fn), length(gds.fn)==1L)
     stopifnot(is.character(exclude))
     stopifnot(is.logical(optimize), length(optimize)==1L, !is.na(optimize))
     stopifnot(is.logical(digest), length(digest)==1L, !is.na(digest))
+    stopifnot(is.numeric(nthread), length(nthread)==1L, is.finite(nthread),
+        nthread >= 1L)
     stopifnot(is.logical(verbose), length(verbose)==1L)
 
     compress <- match.arg(compress)
@@ -461,12 +463,12 @@ seqRecompress <- function(gds.fn, compress=c("ZIP", "LZ4", "LZMA", "Ultra",
             sz <- dp$size
             if (grepl("@", basename(nm), fixed=TRUE))
             {
-                compression.gdsn(n, idx_compress)
+                compression.gdsn(n, idx_compress, nthread=nthread)
             } else if (grepl("^annotation/format/", nm))
             {
-                compression.gdsn(n, fmt_compress)
+                compression.gdsn(n, fmt_compress, nthread=nthread)
             } else {
-                compression.gdsn(n, node_compress)
+                compression.gdsn(n, node_compress, nthread=nthread)
             }
             sz2 <- objdesp.gdsn(n)$size
             if (verbose)
