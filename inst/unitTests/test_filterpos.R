@@ -321,7 +321,7 @@ test_filterpos_nthread <- function()
     checkEquals(nrow(showfile.gds(verbose=FALSE)), NULL,
         "nthread: no file is open")
 
-    # one thread is used with a warning if the file is not read-only
+    # no warning if the file is not read-only
     f <- seqOpen(fn, readonly=FALSE)
     get_warn <- function(...)
     {
@@ -336,11 +336,7 @@ test_filterpos_nthread <- function()
     }
     v <- get_warn(nthread=2L)
     i <- v[[1L]]
-    checkIdentical(v[[2L]], paste("seqSetFilterPos() uses 1 thread,",
-        "since the GDS file is not opened read-only."),
-        "nthread: a warning for 1 thread")
-    checkTrue(is.null(get_warn(nthread=1L)[[2L]]),
-        "nthread: no warning if 1 thread is requested")
+    checkTrue(is.null(v[[2L]]), "nthread: no warning if not read-only")
     seqClose(f)
     checkIdentical(i, do.call(run, c(list(1L, TRUE), args$allele))[[1L]],
         "nthread: file not read-only")
@@ -448,16 +444,14 @@ test_setfilter_nthread <- function()
     seqClose(f)
     checkIdentical(num_file(), n_file, "nthread: no file is open")
 
-    # one thread is used with a warning if the file is not read-only
+    # no warning if the file is not read-only
     f <- seqOpen(fn, readonly=FALSE)
     on.exit(seqClose(f), add=TRUE, after=FALSE)
     old <- options(warn=2L)
     on.exit(options(old), add=TRUE)
-    checkException(seqSetFilterAnnotID(f, "rs1", verbose=FALSE, nthread=2L),
-        silent=TRUE)
-    checkException(seqSetFilter(f, variant.id=1L, verbose=FALSE, nthread=2L),
-        silent=TRUE)
-    seqSetFilter(f, variant.id=5L, verbose=FALSE)
+    seqSetFilterAnnotID(f, rsid[5L], verbose=FALSE, nthread=2L)
+    checkIdentical(idx(), which(rsid == rsid[5L]))
+    seqSetFilter(f, variant.id=5L, verbose=FALSE, nthread=2L)
     checkIdentical(idx(), which(var_id == 5L))
 
     invisible()

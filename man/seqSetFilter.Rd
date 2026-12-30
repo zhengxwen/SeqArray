@@ -116,10 +116,11 @@ variants by \code{variant.id}, a genomic region (i.e., \code{from.bp} and
 ignored in the others, e.g., \code{variant.sel} and \code{sample.id}. Each
 additional thread opens the same GDS file again and needs additional memory
 (e.g., about 8MB for LZMA compression). The result does not depend on the number
-of threads. One thread is used with a warning, when the file is not opened
-read-only, or is neither a local file nor a cloud file opened by the gdscloud
-package (>= v1.1.1 for multiple threads). Fewer threads are used if there are
-not enough variants to be read (e.g., 131,072 positions for each thread).
+of threads. One thread is used with a warning, when the file is neither a local
+file nor a cloud file opened by the gdscloud package (>= v1.1.1 for multiple
+threads). Fewer threads are used if there are not enough variants to be read
+(e.g., 131,072 positions for each thread), and one thread is used if the file is
+not opened read-only on Windows.
 }
 \value{
     If \code{ret.idx=TRUE}, \code{seqSetFilter()} returns a list with two

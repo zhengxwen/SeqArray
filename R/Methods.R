@@ -445,23 +445,20 @@ seqSetFilterPos <- function(object, chr, pos, ref=NULL, alt=NULL,
 
 
 # The number of threads for seqSetFilter*(), since each additional thread opens
-#   the file again; or one thread with a warning, if the file could have data not
-#   saved yet, or is neither a local file nor opened by a package for cloud files
-#   (e.g., gdscloud, see the attribute 'pkgname')
+#   the file again; or one thread with a warning, if it is neither a local file
+#   nor opened by a package for cloud files (e.g., gdscloud, see the attribute
+#   'pkgname')
 .check_nthread <- function(gdsfile, nthread, fun)
 {
     stopifnot(is.numeric(nthread), length(nthread)==1L, is.finite(nthread),
         nthread >= 1L)
     nthread <- as.integer(nthread)
     if (nthread <= 1L) return(1L)
-    if (!isTRUE(gdsfile$readonly))
-        s <- "the GDS file is not opened read-only"
-    else if (!file.exists(gdsfile$filename) &&
-            is.null(attr(gdsfile$filename, "pkgname")))
-        s <- "the GDS file is not a local file"
-    else
+    if (file.exists(gdsfile$filename) ||
+            !is.null(attr(gdsfile$filename, "pkgname")))
         return(nthread)
-    warning(fun, "() uses 1 thread, since ", s, ".", call.=FALSE)
+    warning(fun, "() uses 1 thread, since the GDS file is not a local file.",
+        call.=FALSE)
     1L
 }
 

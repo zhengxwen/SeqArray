@@ -90,12 +90,13 @@ closed when the reading is finished. The threads read different compressed
 blocks, so more threads are not faster if the selected variants are in a few
 blocks.
 
-    One thread is used without a warning, if (1) the GDS file is not opened
-read-only, or is neither a local file nor a cloud file opened by the gdscloud
-package (>= v1.1.1); (2) the compression method does not support random access
-(i.e., its name does not end with "_RA"), or there is only one compressed block;
-(3) a FORMAT variable is stored in a sparse array (e.g., \code{"sp.real32"});
-(4) it is \code{"chromosome"} or \code{"$chromosome"}, or a variable of samples.
+    One thread is used without a warning, if (1) the GDS file is neither a local
+file nor a cloud file opened by the gdscloud package (>= v1.1.1), or it is not
+opened read-only on Windows; (2) the compression method does not support random
+access (i.e., its name does not end with "_RA"), or there is only one compressed
+block; (3) a FORMAT variable is stored in a sparse array (e.g.,
+\code{"sp.real32"}); (4) it is \code{"chromosome"} or \code{"$chromosome"}, or a
+variable of samples.
 }
 
 \author{Xiuwen Zheng}
