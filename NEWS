@@ -89,6 +89,10 @@ BUG FIXES
       warning and being replaced by zero, or being used without any warning
       (e.g., in `seqApply(, margin="by.sample")`)
 
+    o `seqSetFilter()` selected all variants or samples, if 'variant.id' or
+      'sample.id' is a numeric vector starting with NA, e.g.,
+      `seqSetFilter(f, variant.id=c(NA, 5))`
+
 
 CHANGES IN VERSION 1.55.1
 -------------------------

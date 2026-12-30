@@ -122,6 +122,15 @@ COREARRAY_DLL_EXPORT SEXP SEQ_FilterPop(SEXP gdsfile)
 }
 
 
+/// insert numeric IDs without NA or NaN, which has no order, and otherwise any
+///     ID could be found in the set
+static void insert_real_id(set<double> &set_id, SEXP id)
+{
+	const double *p = REAL(id);
+	for (R_xlen_t n=XLENGTH(id); n > 0; n--, p++)
+		if (!ISNAN(*p)) set_id.insert(*p);
+}
+
 /// set a working space with selected sample id
 COREARRAY_DLL_EXPORT SEXP SEQ_SetSpaceSample(SEXP gdsfile, SEXP samp_id,
 	SEXP intersect, SEXP verbose)
@@ -172,7 +181,7 @@ COREARRAY_DLL_EXPORT SEXP SEQ_SetSpaceSample(SEXP gdsfile, SEXP samp_id,
 		{
 			// initialize
 			set<double> set_id;
-			set_id.insert(REAL(samp_id), REAL(samp_id) + XLENGTH(samp_id));
+			insert_real_id(set_id, samp_id);
 			// sample id
 			vector<double> sample_id(Count);
 			C_Int32 _st=0, _cnt=Count;
@@ -421,7 +430,7 @@ COREARRAY_DLL_EXPORT SEXP SEQ_SetSpaceVariant(SEXP gdsfile, SEXP var_id,
 		{
 			// initialize
 			set<double> set_id;
-			set_id.insert(REAL(var_id), REAL(var_id) + XLENGTH(var_id));
+			insert_real_id(set_id, var_id);
 			// variant id
 			vector<double> var_id(Count);
 			C_Int32 _st=0, _cnt=Count;
