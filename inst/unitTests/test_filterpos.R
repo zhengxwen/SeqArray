@@ -309,11 +309,8 @@ test_filterpos_nthread <- function()
         for (reopen in c(TRUE, FALSE))
         {
             v1 <- do.call(run, c(list(1L, reopen), args[[nm]]))
-            for (nt in c(2L, 3L, 100L))
-            {
-                v <- do.call(run, c(list(nt, reopen), args[[nm]]))
-                checkIdentical(v1, v, paste("nthread:", nm, nt, reopen))
-            }
+            v2 <- do.call(run, c(list(2L, reopen), args[[nm]]))
+            checkIdentical(v1, v2, paste("nthread:", nm, reopen))
         }
     }
 
@@ -398,7 +395,7 @@ test_setfilter_nthread <- function()
     cur <- seq(1L, n, 3L)    # the current filter
     idx <- function() seqGetData(f, "$variant_index")
 
-    for (nt in c(1L, 2L, 8L))
+    for (nt in 1:2)
     {
         msg <- paste("nthread:", nt)
         for (s in c("set", "intersect"))

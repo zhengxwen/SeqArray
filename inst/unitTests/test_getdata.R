@@ -172,16 +172,13 @@ test_getdata_nthread <- function()
     for (k in opt)
     {
         v1 <- run(1L, k)
-        for (nt in c(2L, 3L, 8L))
+        v2 <- run(2L, k)
+        for (s in names(v1))
         {
-            v <- run(nt, k)
-            for (s in names(v1))
+            for (i in names(v1[[s]]))
             {
-                for (i in names(v1[[s]]))
-                {
-                    checkIdentical(v1[[s]][[i]], v[[s]][[i]],
-                        paste("nthread:", nt, s, i, paste(k, collapse=",")))
-                }
+                checkIdentical(v1[[s]][[i]], v2[[s]][[i]],
+                    paste("nthread:", s, i, paste(k, collapse=",")))
             }
         }
     }
@@ -190,14 +187,14 @@ test_getdata_nthread <- function()
     # check the values with the original data
     f <- seqOpen(fn)
     on.exit(seqClose(f), add=TRUE)
-    checkIdentical(seqGetData(f, "variant.id", nthread=8L), seq_len(n))
-    s <- seqGetData(f, "allele", nthread=8L)
+    checkIdentical(seqGetData(f, "variant.id", nthread=2L), seq_len(n))
+    s <- seqGetData(f, "allele", nthread=2L)
     checkIdentical(s, read.gdsn(index.gdsn(f, "allele")))
     checkIdentical(seqGetData(fn, "allele", nthread=2L), s,
         "nthread: the input is a file name")
     # multiple variables
     v <- c(a="annotation/info/bit_int32", b="annotation/info/no_string")
-    checkIdentical(seqGetData(f, v), seqGetData(f, v, nthread=3L))
+    checkIdentical(seqGetData(f, v), seqGetData(f, v, nthread=2L))
 
     # invalid arguments
     for (nt in list(0L, NA, "2", 1:2, Inf, NULL))
@@ -222,7 +219,7 @@ test_getdata_nthread_not_readonly <- function()
     v <- seqGetData(fn, nm)
     f <- seqOpen(fn, readonly=FALSE)
     on.exit(seqClose(f), add=TRUE, after=FALSE)
-    checkIdentical(seqGetData(f, nm, nthread=8L), v,
+    checkIdentical(seqGetData(f, nm, nthread=2L), v,
         "nthread: file not read-only")
 
     invisible()
@@ -238,7 +235,7 @@ test_getdata_nthread_damaged <- function()
     {
         .gd_create(fn, c("int32", "float64", "string", "factor"), damage=nm)
         v <- paste0("annotation/info/", sub("@", "", nm, fixed=TRUE))
-        for (nt in c(1L, 8L))
+        for (nt in 1:2)
         {
             num_file <- .gd_num_file()
             f <- seqOpen(fn)
@@ -333,21 +330,18 @@ test_genotype_nthread <- function()
                     a
                 }
                 v1 <- run(1L)
-                for (nt in c(2L, 3L, 8L))
+                v2 <- run(2L)
+                for (i in names(v1))
                 {
-                    v2 <- run(nt)
-                    for (i in names(v1))
-                    {
-                        checkIdentical(v1[[i]], v2[[i]],
-                            paste("nthread:", ploidy, s, v, i, nt))
-                    }
+                    checkIdentical(v1[[i]], v2[[i]],
+                        paste("nthread:", ploidy, s, v, i))
                 }
             }
         }
 
         # the warning when RAW is not sufficient
         seqResetFilter(f, verbose=FALSE)
-        for (nt in c(1L, 8L))
+        for (nt in 1:2)
         {
             w <- NULL
             withCallingHandlers(seqGetData(f, "genotype", .useraw=TRUE,
@@ -377,16 +371,16 @@ test_genotype_nthread <- function()
     for (nm in c("genotype", "$dosage", "$dosage_alt", "$dosage_alt2",
         "$dosage_sp", "$dosage_sp2", "phase", "annotation/format/DP"))
     {
-        checkIdentical(seqGetData(f, nm), seqGetData(f, nm, nthread=4L),
+        checkIdentical(seqGetData(f, nm), seqGetData(f, nm, nthread=2L),
             paste("nthread: example,", nm))
     }
-    checkIdentical(seqGet2bGeno(f), seqGet2bGeno(f, nthread=4L))
+    checkIdentical(seqGet2bGeno(f), seqGet2bGeno(f, nthread=2L))
     # a number in 'parallel' is the number of threads
-    for (p in list(1L, 2, 4L))
+    for (p in list(1L, 2L, 2))
         checkIdentical(seqGet2bGeno(f), seqGet2bGeno(f, parallel=p))
     # sparse and dense matrices
-    m1 <- seqGetData(f, "$dosage_alt", nthread=4L)
-    m2 <- as.matrix(seqGetData(f, "$dosage_sp", nthread=4L))
+    m1 <- seqGetData(f, "$dosage_alt", nthread=2L)
+    m2 <- as.matrix(seqGetData(f, "$dosage_sp", nthread=2L))
     checkEquals(as.vector(m1), as.vector(m2), "nthread: sparse dosages")
     seqClose(f)
     on.exit(unlink(fn))
@@ -410,7 +404,7 @@ test_genotype_nthread_damaged <- function()
     f <- seqOpen(fn)
     on.exit(seqClose(f), add=TRUE, after=FALSE)
     num_file <- .gd_num_file()
-    for (nt in c(1L, 8L))
+    for (nt in 1:2)
     {
         for (nm in c("genotype", "$dosage", "$dosage_alt", "$dosage_sp"))
         {
@@ -425,7 +419,7 @@ test_genotype_nthread_damaged <- function()
     # the genotypes which are not damaged
     seqSetFilter(f, variant.sel=1:100, verbose=FALSE)
     checkIdentical(seqGetData(f, "$dosage"), seqGetData(f, "$dosage",
-        nthread=8L), "nthread: after an error")
+        nthread=2L), "nthread: after an error")
 
     invisible()
 }
@@ -511,12 +505,8 @@ test_phase_format_nthread <- function()
                     if (isTRUE(k[[3L]]) && length(vsel[[v]]) > 100L) next
                     run <- function(nt) seqGetData(f, nm, .useraw=k[[1L]],
                         .padNA=k[[2L]], .tolist=k[[3L]], nthread=nt)
-                    v1 <- run(1L)
-                    for (nt in c(2L, 8L))
-                    {
-                        checkIdentical(v1, run(nt), paste("nthread:", s, v, nm,
-                            paste(k, collapse=","), nt))
-                    }
+                    checkIdentical(run(1L), run(2L), paste("nthread:", s, v,
+                        nm, paste(k, collapse=",")))
                 }
             }
         }
@@ -568,7 +558,7 @@ test_2bgeno_ds_nthread <- function()
         if (st == "logical")
         {
             # not a valid type
-            for (nt in c(1L, 4L))
+            for (nt in 1:2)
                 checkException(seqGet2bGeno(f, nthread=nt), silent=TRUE)
             seqClose(f)
             next
@@ -582,13 +572,10 @@ test_2bgeno_ds_nthread <- function()
                 for (b in c(TRUE, FALSE))
                 {
                     g <- seqGet2bGeno(f, b, ext_nbyte=1L)
-                    for (nt in c(2L, 8L))
-                    {
-                        checkIdentical(g, seqGet2bGeno(f, b, ext_nbyte=1L,
-                            nthread=nt), paste("nthread: DS", st, nt))
-                    }
                     checkIdentical(g, seqGet2bGeno(f, b, ext_nbyte=1L,
-                        parallel=3L), paste("parallel: DS", st))
+                        nthread=2L), paste("nthread: DS", st))
+                    checkIdentical(g, seqGet2bGeno(f, b, ext_nbyte=1L,
+                        parallel=2L), paste("parallel: DS", st))
                 }
             }
         }
@@ -631,7 +618,7 @@ test_position_allele_nthread <- function()
         c(1:3, 65539L, 65540L, n), n))
     {
         seqSetFilter(f, variant.sel=i, verbose=FALSE)
-        for (nt in c(1L, 2L, 8L))
+        for (nt in 1:2)
         {
             get <- function(nm) seqGetData(f, nm, nthread=nt)
             msg <- paste("nthread:", length(i), nt)

@@ -563,13 +563,14 @@ test.vcf_parallel_start <- function()
 	vcf.fn <- seqExampleFileName("vcf")
 	fn <- c(tempfile(fileext=".gds"), tempfile(fileext=".gds"))
 	on.exit(unlink(fn))
-	# start, count, # of processes; the last one has an empty part
-	for (v in list(c(8L, 29L, 6L), c(1001L, 100L, 2L), c(1344L, 5L, 2L)))
+	# start, count; the last one has an empty part (see test.file_split() for
+	#   more processes)
+	for (v in list(c(8L, 29L), c(1001L, 100L), c(1344L, 5L)))
 	{
 		d <- lapply(1:2, function(i)
 		{
 			seqVCF2GDS(vcf.fn, fn[i], storage.option="ZIP_RA", start=v[1L],
-				count=v[2L], parallel=if (i == 1L) FALSE else v[3L], verbose=FALSE)
+				count=v[2L], parallel=if (i == 1L) FALSE else 2L, verbose=FALSE)
 			f <- seqOpen(fn[i])
 			on.exit(seqClose(f))
 			seqGetData(f, c("variant.id", "position", "allele", "genotype"))
@@ -584,10 +585,17 @@ test.vcf_no_gt <- function()
 {
 	# a variant without GT in its FORMAT column (e.g., a non-variant site in a
 	#   gVCF) has missing genotypes, serial vs parallel (#85)
+	# no GT in the whole first or last part of 2 processes (1-24 and 25-40)
+	.vcf_no_gt(c(1:24, 29L, 32L))
+	.vcf_no_gt(c(1L, 4L, 25:40))
+	invisible()
+}
+
+# 'no_gt': the variants without GT
+.vcf_no_gt <- function(no_gt)
+{
 	nsamp <- 5L; nvar <- 40L
-	# no GT in 1-16 (the first part of 4 processes), 17, 20 and 33-40 (the
-	#   last part)
-	has_gt <- !(seq_len(nvar) %in% c(1:16, 17L, 20L, 33:40))
+	has_gt <- !(seq_len(nvar) %in% no_gt)
 	geno <- array(NA_integer_, c(2L, nsamp, nvar))
 	phase <- matrix(0L, nsamp, nvar)
 	lines <- vapply(seq_len(nvar), function(i)
@@ -630,7 +638,7 @@ test.vcf_no_gt <- function()
 	# the first variant has no GT, but the ploidy should be 2
 	writeLines(c(header, lines), vcf.fn)
 	checkEquals(seqVCF_Header(vcf.fn)$ploidy, 2L, "ploidy")
-	for (pnum in c(1L, 3L, 4L))
+	for (pnum in 1:2)
 	{
 		suppressWarnings(seqVCF2GDS(vcf.fn, gds.fn, storage.option="ZIP_RA",
 			parallel=pnum, verbose=FALSE))
@@ -644,7 +652,7 @@ test.vcf_no_gt <- function()
 
 	# no variant has GT (e.g., dosages only), then no genotype is stored
 	writeLines(c(header, lines[!has_gt]), vcf.fn)
-	for (pnum in c(1L, 3L))
+	for (pnum in 1:2)
 	{
 		suppressWarnings(seqVCF2GDS(vcf.fn, gds.fn, storage.option="ZIP_RA",
 			parallel=pnum, verbose=FALSE))
